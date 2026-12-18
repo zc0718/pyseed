@@ -119,6 +119,8 @@ def _run(
             cwd=str(cwd),
             capture_output=capture,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except FileNotFoundError as exc:

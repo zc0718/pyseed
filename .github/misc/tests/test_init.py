@@ -58,6 +58,8 @@ def _run_init(repo: Path, *args: str, check: bool = False) -> subprocess.Complet
         [sys.executable, str(repo / ".github/misc/init.py"), "--root", str(repo), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=check,
     )
 
@@ -109,7 +111,15 @@ def test_rename_demo_pkg_preserves_template_surface_and_license(tmp_path: Path) 
 
     gates = [sys.executable, str(repo / ".github/misc/gates.py")]
     for gate in ("metadata", "config", "layout", "neutral", "api", "docs-contract", "release-policy"):
-        done = subprocess.run([*gates, gate], cwd=str(repo), capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            [*gates, gate],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         assert done.returncode == 0, f"{gate}: {done.stdout}\n{done.stderr}"
 
     env = dict(os.environ, PYTHONPATH=str(repo / "src"))
@@ -119,10 +129,20 @@ def test_rename_demo_pkg_preserves_template_surface_and_license(tmp_path: Path) 
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert tests.returncode == 0, tests.stdout + tests.stderr
-    build = subprocess.run([*gates, "build"], cwd=str(repo), capture_output=True, text=True, check=False)
+    build = subprocess.run(
+        [*gates, "build"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
     assert build.returncode == 0, build.stdout + build.stderr
 
 
