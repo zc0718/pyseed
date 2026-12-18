@@ -17,6 +17,8 @@ license: Apache-2.0
   `patches/README.md` and a stale-tolerance exit condition.
 - Run `python .github/misc/gates.py scaffold` and `gates.py scaffold --selftest`;
   maintainers regenerate checked hashes with `scaffold_gate.py --pin` after an upstream
-  release. Never hand-compute hashes.
+  release. `.github/misc/gitmoji.json` and `.github/workflows/gui-package.yml` are part of
+  the template-owned surface; never hand-compute hashes.
 - Run `python .github/misc/gates.py selfcheck` for the aggregate self-consistency view
-  across metadata, layout, neutral, docs, skills, release and directory invariants.
+  across metadata, layout, imports, gui-contract, ci wiring, docs, skills, release and
+  directory invariants.

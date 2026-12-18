@@ -11,7 +11,7 @@ backend-path = [".github/misc"]
 
 [project]
 name = "pyseed"
-version = "0.1.0"
+version = "0.2.0"
 description = "A PyPI-ready Python project scaffold with fcpp-style engineering governance."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -38,9 +38,6 @@ Homepage = "https://github.com/zc0718/pyseed"
 Repository = "https://github.com/zc0718/pyseed"
 Issues = "https://github.com/zc0718/pyseed/issues"
 Changelog = "https://github.com/zc0718/pyseed/blob/main/CHANGELOG.md"
-
-[project.scripts]
-pyseed = "pyseed.cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -77,7 +74,7 @@ testpaths = ["tests", ".github/misc/tests"]
 [tool.coverage.run]
 source = ["pyseed"]
 branch = true
-omit = ["*/__main__.py", "*/gui/*"]
+omit = ["*/gui/*", "*/_native/*"]
 
 [tool.coverage.report]
 show_missing = true
@@ -123,11 +120,15 @@ warn_unused_ignores = false
 schema = 1
 is_template = true
 import_name = "pyseed"
-scaffold = "0.1.0"
+scaffold = "0.2.0"
 template_repository = "zc0718/pyseed"
 
 [tool.pyseed.coverage]
 all = 90.0
+
+[tool.pyseed.imports]
+budget_ms = 100.0
+forbidden = ["PySide6", "pyqtgraph", "streamlit"]
 
 [tool.pyseed.cython]
 scope = []
@@ -151,3 +152,4 @@ tests = true
 docs = true
 security_scan = true
 release = true
+gui_package = true

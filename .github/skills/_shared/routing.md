@@ -14,13 +14,13 @@
 | Start here, overview, "what can this do"（入门/总览/从哪开始） | `het-guide` (S0) | Explain single config entry, emoji CI and layout |
 | Build, wheel, Cython scope, foreign extensions（构建/轮子/编译） | `het-build` (S1) | Configure and validate build outputs |
 | Tests, pytest, coverage floor, stubtest（测试/覆盖率） | `het-test` (S2) | Run layered tests and close coverage gaps |
-| Docs, Sphinx, Gallery contract（文档/文档构建） | `het-docs` (S3) | Edit static docs and validate the Gallery build |
+| Docs, Sphinx, Gallery contract（文档/文档构建） | `het-docs` (S3) | Edit static docs, logo/favicon assets and validate the Gallery build |
 | Quality gates, ruff, security scans（质量/安全/lint） | `het-quality` (S4) | Select and run the right gate/security line |
 | Release, version, changelog, PyPI（发布/版本/变更日志） | `het-release` (S5) | Prepare semantic-release and verify release policy |
-| CI red, workflow failure, orchestrator dashboard（CI 红了/流水线报错） | `het-fix-ci` (S6) | Read trigger decisions and diagnose a failed line |
+| CI red, workflow failure, orchestrator dashboard（CI 红了/流水线报错） | `het-fix-ci` (S6) | Read trigger decisions, bootstrap/gui rows and diagnose a failed line |
 | Dependencies, extras, environment managers（依赖/可选依赖/环境） | `het-deps` (N1) | Govern `pyproject.toml` dependencies, tool-neutral setup |
-| New module/API, public contract, `_private` layout（模块/公开 API） | `het-module` (N2) | Add code under `src/`, update contract/checklist |
-| Local desktop/web packaging, docker/podman（打包/容器） | `het-package` (N3) | Validate local CLI/desktop/web legs |
+| New module/API, public contract, `_private` layout（模块/公开 API） | `het-module` (N2) | Add code under `src/`, lazy umbrella, contract/checklist, layout examples |
+| Headless/desktop/web packaging, docker/podman（打包/容器） | `het-package` (N3) | Validate headless wheel, local desktop/web legs and `:art:` online GUI packaging |
 | SWIG interop, C ABI, external languages（互操作/外部语言） | `het-interop` (N4) | Configure and validate interop targets |
 | Commit message, gitmoji, commitlint（提交规范/提交信息） | `het-commit` (N5) | Craft canonical commits and check messages |
 | Template init, rename, bootstrap（模板/初始化改名） | `het-init` (N6) | Run/verify structured template initialization |

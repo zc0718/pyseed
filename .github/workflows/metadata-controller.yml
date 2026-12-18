@@ -8,6 +8,16 @@ on:
         required: false
         type: string
         default: ""
+      package_name:
+        description: Explicit package name override for template bootstrap dispatch
+        required: false
+        type: string
+        default: ""
+      import_name:
+        description: Explicit import name override for template bootstrap dispatch
+        required: false
+        type: string
+        default: ""
     outputs:
       build:
         description: Whether the build line should run
@@ -24,6 +34,12 @@ on:
       release:
         description: Whether the release line should run
         value: ${{ jobs.decide.outputs.release }}
+      gui_package:
+        description: Whether the GUI packaging line should run
+        value: ${{ jobs.decide.outputs.gui_package }}
+      bootstrap:
+        description: Whether template bootstrap should run
+        value: ${{ jobs.decide.outputs.bootstrap }}
 
 permissions:
   contents: read
@@ -37,6 +53,8 @@ jobs:
       docs: ${{ steps.decide.outputs.docs }}
       security_scan: ${{ steps.decide.outputs.security_scan }}
       release: ${{ steps.decide.outputs.release }}
+      gui_package: ${{ steps.decide.outputs.gui_package }}
+      bootstrap: ${{ steps.decide.outputs.bootstrap }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -49,6 +67,8 @@ jobs:
         id: decide
         env:
           SIMULATE_MESSAGES: ${{ inputs.simulate_messages }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+          INPUT_IMPORT_NAME: ${{ inputs.import_name }}
         run: |
           mkdir -p build/reports
           python .github/misc/triggers.py --github-output "$GITHUB_OUTPUT" --output-file build/reports/decisions.json

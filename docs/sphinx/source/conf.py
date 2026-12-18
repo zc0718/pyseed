@@ -45,7 +45,10 @@ root_doc = "index"
 extensions: list[str] = []
 exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 templates_path = []
-html_static_path = []
+html_static_path = ["_static"]
+html_logo = "../images/OUT_logo.svg"
+html_favicon = "../images/ALL_logo.jpg"
+html_css_files = ["custom.css"]
 locale_dirs = ["../locales/"]
 gettext_compact = False
 

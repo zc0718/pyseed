@@ -9,7 +9,12 @@ license: Apache-2.0
 # S4 · het-quality — Quality（质量）
 
 - Run the shared gates: `lint` (ruff with `S` security rules), `format --check`, `types`
-  (mypy strict), `config`, `metadata`, `layout`, `neutral`, `ci-policy`, `selfcheck`.
+  (mypy strict), `config`, `metadata`, `layout`, `neutral`, `imports`, `gui-contract`,
+  `ci-policy`, `docs-contract`, `api`, `selfcheck`.
+- `ci-policy` includes the workflow wiring gate: only `ci-orchestrator.yml` may declare
+  event triggers, every reusable workflow must be called by it, every orchestrator job
+  must appear in dashboard needs/RESULTS, and trigger mapping/controller outputs must be
+  consistent. It needs PyYAML (installed in the schema preflight job).
 - CI security line: gitleaks, actionlint, zizmor, pip-audit, conditional native lint when
   foreign C/C++ sources are configured, plus SAST SARIF reporting. Required quality gates
   must block; report-only layers upload SARIF without masking required failures.

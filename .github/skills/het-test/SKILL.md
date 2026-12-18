@@ -8,14 +8,19 @@ license: Apache-2.0
 
 # S2 · het-test — Tests（测试）
 
-1. Place tests in the right layer: `tests/unit`, `tests/integration`, `tests/contracts`;
-   GUI tests live in `tests/gui` and are local-only.
+1. Place tests in the right layer: `tests/unit` (API, lazy umbrella, layout examples),
+   optional `tests/integration` and `tests/contracts`; GUI tests live in `tests/gui`,
+   load app files directly, and skip when optional GUI dependencies are absent.
 2. Run `python .github/misc/gates.py test`. It invokes pytest with branch coverage,
    writes `build/reports/coverage.json` and `coverage.xml`, and checks the raw hit/found
    floor from `[tool.pyseed.coverage].all`.
 3. Read failures rather than retrying: no retry plugin is installed and flaky tests are
    treated as defects.
-4. For native extensions, configure `.pyi` stubs and run `gates.py stubs` (mypy stubtest).
-5. When adding tests for gates or scripts, add fixtures under `.github/misc/tests` and
+4. For native extensions, configure `.pyi` stubs at `src/<module path>.pyi` and run
+   `gates.py stubs` (mypy stubtest); capability fixtures cover pure, cython-scope,
+   foreign and nested pure-`.pyx` builds.
+5. Verify lazy import behavior with a clean subprocess (`gates.py imports`) and the
+   clean-venv wheel smoke (`gates.py package headless`); no terminal demo is required.
+6. When adding tests for gates or scripts, add fixtures under `.github/misc/tests` and
    keep `--selftest` capabilities green. Never lower the coverage floor without a
    recorded reason.

@@ -26,12 +26,13 @@ instantiation flips it to `false` and renames `src/pyseed/` to `src/<import_name
 | `template_repository` | upstream GitHub repository (`owner/repo`) used to fetch pinned releases |
 | `coverage.all` | minimum line coverage floor (hit/found counts, ratchet-only: raise with tests, lower only with reason) |
 | `coverage.core_scopes` | optional path prefixes for scope reports |
-| `cython.scope` | explicit subset of `src/` Cythonized for source protection; absent/empty = no encryption, all source public; non-empty enables platform-specific wheels and disables sdist publication by default (`cython.allow_sdist = true` explicitly permits it with a warning) |
-| `foreign.extensions` | non-Python source declarations (`c`, `cpp`, `cython`, `fortran`): each maps `module`, `language`, `sources`, optional `headers`, required `.pyi` `stub`; absent/empty = pure Python project |
-| `interop.backend` / `interop.targets` | SWIG (or registered equivalent) external-API targets (`csharp`, `java`, `lua`, `ruby`, `go`; unknown/assembly targets rejected); requires a C ABI source under `foreign.extensions`; empty = disabled |
-| `gui.desktop` / `gui.web` | independent optional GUI toggles; `desktop` = PySide6 + pyqtgraph only; `web` = Streamlit only in a container; both false by default |
-| `release.platforms` | target platforms for the CLI wheel (default `linux`, `windows`, `macos`); desktop/web legs derive from `gui.*`; GUI legs are local/offline, not built in online CI |
-| `workflow_triggers.*` | standing permission switches for CI pipelines (`build`, `tests`, `docs`, `security_scan`, `release`); commit emoji supply intent |
+| `imports.budget_ms` / `imports.forbidden` | lazy-umbrella load guard: median `import <package>` budget (default `100.0` ms) and third-party modules that must not load eagerly (default `PySide6`, `pyqtgraph`, `streamlit`); checked by `gates.py imports` |
+| `cython.scope` | explicit subset of `src/` `.py` files Cythonized for source protection; absent/empty = no encryption, all source public; non-empty enables platform-specific wheels and disables sdist publication by default (`cython.allow_sdist = true` explicitly permits it with a warning). Pure `.py` + `.pyx` uses `foreign.extensions[].language = "cython"` instead |
+| `foreign.extensions` | non-Python source declarations (`c`, `cpp`, `cython`, `fortran`): each maps `module`, `language`, `sources`, optional `headers`, required `.pyi` `stub` at `src/<module path>.pyi`; template examples live in `_native/{c,cython,swig}/` and modules `<pkg>._native._native_c` / `<pkg>._native._fast`; absent/empty = pure Python project |
+| `interop.backend` / `interop.targets` | SWIG (or registered equivalent) external-API targets (`csharp`, `java`, `lua`, `ruby`, `go`; unknown/assembly targets rejected); requires a C ABI source under `foreign.extensions`; interface example `_native/swig/_api.i`; empty = disabled |
+| `gui.desktop` / `gui.web` | independent optional GUI toggles; `desktop` = PySide6 + pyqtgraph only; `web` = Streamlit only in a container; both false by default. When enabled they require matching extras and `[project.scripts]` entries; skeleton sources under `gui/{desktop,web}/` must stay independent of core (`gates.py gui-contract`) |
+| `release.platforms` | target platforms for the headless wheel matrix and the `:art:` desktop package matrix (default `linux`, `windows`, `macos`); web remains Linux-only |
+| `workflow_triggers.*` | standing permission switches for CI pipelines (`build`, `tests`, `docs`, `security_scan`, `release`, `gui_package`); commit emoji supply intent; single-token canonical mapping lives in `.github/misc/gitmoji.json` |
 
 Unknown or malformed values fail loudly (`python .github/misc/gates.py config` / `metadata`).
 
@@ -41,12 +42,23 @@ Unknown or malformed values fail loudly (`python .github/misc/gates.py config` /
 2. Non-public implementation lives under `src/<import_name>/_private/` (or `_`-prefixed modules);
    public modules outside `_private` may not import `_private`; consumers never see `_private` in
    the public API contract or docs.
-3. Public API is exported only from `src/<import_name>/__init__.py` and registered in
-   `.github/misc/contracts/public_api.json` with a reason; `CHECKLIST.md` is generated.
-4. `py.typed` is present; native/Cython modules ship a matching `.pyi` stub; `gates.py stubs` runs
-   `mypy.stubtest` when extensions are configured.
+3. `src/<import_name>/__init__.py` is a thin lazy umbrella (`__all__`, `_LAZY`,
+   `__getattr__`, `__dir__`; `__version__` is also lazy from `_private/version.py`). Public API
+   symbols are registered in `.github/misc/contracts/public_api.json` with `provider`
+   (`module:attr`), `lazy` and a reason; `CHECKLIST.md` is generated. `gates.py imports` checks
+   eager imports, provider consistency, forbidden modules and the import-time budget.
+   The template ships consumer layout examples: `src/<import_name>/hello/` (`__init__.py` +
+   `greeting.py`) for a subpackage and `src/<import_name>/hello_module.py` for a single module.
+   Never place a same-named `hello.py` beside `hello/` (the package shadows the module). Every
+   directory containing `.py`/`.pyi` requires `__init__.py`; build-source-only `_native/{c,cython,swig}`
+   buckets are exempt.
+4. `py.typed` stays at the package root; native/Cython modules ship a matching `.pyi` stub at
+   `src/<module path>.pyi`; `gates.py stubs` runs `mypy.stubtest` when extensions are configured.
 5. Instances (`is_template=false`) may not keep `pyseed` in the package name, `src/pyseed/` or
    project files; template tooling never hardcodes the package name.
+6. `src/<import_name>/gui/{desktop,web}/` skeletons are independent of the project package/core;
+   GUI code may not import `<import_name>` and core may not import `gui` (`gates.py gui-contract`).
+   `tests/gui` loads app files directly.
 
 ## File placement (R15)
 
@@ -65,17 +77,35 @@ and `uv` all work. Dev dependencies are `[project.optional-dependencies].dev`; C
 
 ## Gates
 
-`.github/misc/gates.py <gate>`: `metadata`, `config`, `layout`, `neutral`, `ci-policy`,
-`docs-contract`, `api`, `stubs`, `lint`, `format`, `types`, `test`, `build`, `package`,
-`scaffold`, `all`, `selfcheck` (append `--selftest` where supported; `selfcheck --selftest` runs
-every data-gate fixture suite). `scaffold_gate.py` implements G1–G7, `--pin`, `--selftest`,
-`--list`, `SCAFFOLD_SOURCE` and the offline baseline.
+`.github/misc/gates.py <gate>`: `metadata`, `config`, `layout`, `neutral`, `imports`,
+`gui-contract`, `ci-policy`, `docs-contract`, `api`, `stubs`, `lint`, `format`, `types`, `test`,
+`build`, `package headless|desktop|web` (`cli` is a deprecated alias for `headless`), `scaffold`,
+`all`, `selfcheck` (append `--selftest` where supported; `selfcheck --selftest` runs every
+data-gate fixture suite). `scaffold_gate.py` implements G1–G7, `--pin`, `--selftest`, `--list`,
+`SCAFFOLD_SOURCE` and the offline baseline.
+
+## CI wiring
+
+`ci-orchestrator.yml` is the sole event-entry workflow (`push`, `pull_request`,
+`workflow_dispatch` with `simulate_messages`, `package_name`, `import_name`). Every other
+workflow declares only `workflow_call`; `ci-policy` verifies that local targets exist, every
+reusable workflow is called by the orchestrator, every orchestrator job appears in dashboard
+`needs` and `RESULTS`, and trigger mapping/`metadata-controller.yml` outputs stay consistent.
+`template-bootstrap.yml` and `gui-package.yml` are reusable workflows called as orchestrator
+jobs. The dashboard renders `bootstrap`, `gui_package`, `cancelled` (not a failure) and all
+selected/skipped lines. `:art:` GUI packaging is additive: not PR shift-left, not a release
+blocker; desktop legs follow `release.platforms`, web uses Docker plus an optional Podman fifth
+leg controlled by repository variable `PYSEED_GUI_PODMAN=true`.
 
 ## Documentation & Gallery contract
 
 - `docs/build.py` is the single documentation build entry (`python docs/build.py`), defines
   `_validate_doc_sources` (HeT-AI-Gallery tree-sync marker), runs Sphinx in strict mode, outputs
-  `docs/sphinx/build/html/`, copies `docs/images/ALL_title_card.png` to `_images/`.
+  `docs/sphinx/build/html/`, mirrors `docs/images/` into `docs/sphinx/images/` for
+  `html_logo = '../images/OUT_logo.svg'` and `html_favicon = '../images/ALL_logo.jpg'`, copies
+  `docs/images/ALL_title_card.png` to `_images/`, and validates the output contains both icon
+  and logo. `docs/images/OUT_logo.svg` and `docs/images/ALL_logo.jpg` are copied from fcpp;
+  `docs/sphinx/source/_static/custom.css` is loaded via `html_static_path = ['_static']`.
 - Documentation is separated from implementation: no `sphinx.ext.autodoc`, `viewcode` or
   `linkcode`; `html_show_sourcelink = False`, `html_copy_source = False`; API pages render from
   static contract + `.pyi` stubs without importing the package; `informatics` is not a required
@@ -85,10 +115,13 @@ every data-gate fixture suite). `scaffold_gate.py` implements G1–G7, `--pin`, 
 
 ## Bootstrap / instantiation
 
-`template-bootstrap.yml` runs on the template-creation push (`event.created` or zero `before`):
-reads `github.event.repository.name` (user-entered `aaa`) from native event payload via
-`$GITHUB_EVENT_PATH`, runs `.github/misc/init.py` (structured rename, no blind sed), sets
-`is_template=false`, materializes `.agents/skills` via `skillkit sync --view-mode copy` and commits
-both in one non-release `chore(:wrench:)` commit. `workflow_dispatch` inputs `package_name` /
-`import_name` override invalid or mismatched repo names; local `.github/misc/init.py --name ...`
-is available. Template surface files are never modified by init (scaffold gate stays green).
+`triggers.py` computes a `bootstrap` decision (template-creation initial push with `event.created`
+or zero `before`, or an explicit `workflow_dispatch` `package_name`/`import_name` override; upstream
+template and initialized projects return false). The orchestrator calls the reusable
+`template-bootstrap.yml` as the `bootstrap` job; normal jobs skip while bootstrap runs and the
+unified dashboard includes the `bootstrap` row. Bootstrap reads `github.event.repository.name`
+(user-entered e.g. `aaa`) from the native event payload via `$GITHUB_EVENT_PATH`, runs
+`.github/misc/init.py` (structured rename, no blind sed), sets `is_template=false`, materializes
+`.agents/skills` via `skillkit sync --view-mode copy` and commits both in one non-release
+`chore(:wrench:)` commit. Local `.github/misc/init.py --name ...` is available; template surface
+files are never modified by init (scaffold gate stays green).

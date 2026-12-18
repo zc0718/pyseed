@@ -2,7 +2,7 @@
 %module pyseed_api
 
 %{
-#include "pyseed/_native/api.h"
+#include "pyseed/_native/c/api.h"
 %}
 
-%include "pyseed/_native/api.h"
+%include "pyseed/_native/c/api.h"

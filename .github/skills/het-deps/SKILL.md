@@ -15,6 +15,8 @@ license: Apache-2.0
   interpreter (`python -m ...`) and never require `uv`.
 - GUI frameworks are restricted: desktop uses PySide6 + pyqtgraph, web uses Streamlit;
   PyQt5/PyQt6/Tkinter/wxPython/Kivy are rejected by config validation.
-- Keep optional GUI dependencies out of the CLI wheel and out of online CI.
-- After changes run `python .github/misc/gates.py metadata`, `config` and `lint`; audit
-  with `pip-audit` as wired in the security line.
+- Keep optional GUI dependencies out of the headless wheel; the orchestrator's `:art:`
+  `gui_package` workflow installs the `desktop`/`web` extras only for its own jobs, never
+  on PR and never as a release blocker.
+- After changes run `python .github/misc/gates.py metadata`, `config`, `imports`,
+  `gui-contract` and `lint`; audit with `pip-audit` as wired in the security line.

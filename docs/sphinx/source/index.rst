@@ -20,7 +20,6 @@ or exposing implementation modules.
    :caption: Reference
 
    reference/api
-   reference/cli
    reference/configuration
 
 .. toctree::

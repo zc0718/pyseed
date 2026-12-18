@@ -11,12 +11,18 @@ license: Apache-2.0
 - Read capability switches with `python .github/misc/meta.py dump`; all settings come from
   `[tool.pyseed]` in `pyproject.toml`.
 - Default pure-Python config: `python -m build --wheel` must produce a `py3-none-any` wheel
-  containing `py.typed` and `__init__.py` without tests or bytecode.
+  containing `py.typed`, lazy `__init__.py` and the `hello/` + `hello_module.py` examples,
+  without tests, GUI source or bytecode.
 - Run `python .github/misc/gates.py build` for wheel inspection, `twine check --strict`
-  and metadata validation; use `gates.py package cli` for clean-venv install and smoke.
-- Cython scope: matched `src/` files are compiled and removed as `.py` from the wheel;
+  and metadata validation; use `gates.py package headless` for clean-venv install and
+  smoke (`package cli` is a deprecated alias). Check `gates.py imports` after public API
+  changes; the headless wheel matrix is derived from `release.platforms`.
+- Cython scope: matched `.py` files under `src/` are compiled and removed from the wheel;
   the wheel becomes platform-specific and sdist publication is disabled by default.
-  Cython improves reverse-engineering cost, not cryptographic security.
-- Foreign extensions require declared sources and a `.pyi` stub; validate with
-  `gates.py config`, `gates.py stubs` and the three-platform build matrix.
+  Pure `.py` + `.pyx` (including nested `.pyx` modules) uses
+  `foreign.extensions[].language = "cython"`, not `cython.scope`.
+- Foreign extensions require declared sources and a stub at
+  `src/<module path>.pyi`; template examples live in `src/<pkg>/_native/` and use modules
+  `<pkg>._native._native_c` and `<pkg>._native._fast`. Validate with `gates.py config`,
+  `gates.py stubs` and the capability matrix.
 - Never hardcode package names; use `.github/misc/meta.py` outputs in scripts.

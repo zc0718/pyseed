@@ -73,6 +73,18 @@
             "core_scopes": { "type": "array", "items": { "$ref": "#/$defs/srcPath" } }
           }
         },
+        "imports": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "budget_ms": { "type": "number", "minimum": 0 },
+            "forbidden": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "cython": {
           "type": "object",
           "additionalProperties": false,
@@ -155,7 +167,8 @@
             "tests": { "type": "boolean", "default": true },
             "docs": { "type": "boolean", "default": true },
             "security_scan": { "type": "boolean", "default": true },
-            "release": { "type": "boolean", "default": true }
+            "release": { "type": "boolean", "default": true },
+            "gui_package": { "type": "boolean", "default": true }
           }
         }
       }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Representative CLI build matrix for capability configurations (pure, Cython scope, C+Cython)."""
+"""Representative headless build matrix for capability configurations (pure, Cython scope, C+Cython, nested pyx)."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def _build_and_install(repo: Path) -> tuple[Path, dict[str, object]]:
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
     gates = subprocess.run(
-        [sys.executable, str(repo / ".github/misc/gates.py"), "package", "cli", "--wheel", str(wheel)],
+        [sys.executable, str(repo / ".github/misc/gates.py"), "package", "headless", "--wheel", str(wheel)],
         cwd=str(repo),
         capture_output=True,
         text=True,
@@ -114,14 +114,15 @@ def _enable_foreign(repo: Path) -> None:
     prefix = f"src/{import_name}"
     path = repo / "pyproject.toml"
     text = path.read_text(encoding="utf-8")
+    text = text.replace('requires = [\n  "setuptools>=68",', 'requires = [\n  "Cython>=3",\n  "setuptools>=68",')
     replacement = "\n".join(
         [
             "extensions = [",
-            f'  {{ module = "{import_name}._native_c", language = "c", '
-            f'sources = ["{prefix}/_native/module.c", "{prefix}/_native/api.c"], '
-            f'headers = ["{prefix}/_native/api.h"], stub = "{prefix}/_native_c.pyi" }},',
-            f'  {{ module = "{import_name}._fast", language = "cython", '
-            f'sources = ["{prefix}/_fast.pyx"], stub = "{prefix}/_fast.pyi" }},',
+            f'  {{ module = "{import_name}._native._native_c", language = "c", '
+            f'sources = ["{prefix}/_native/c/module.c", "{prefix}/_native/c/api.c"], '
+            f'headers = ["{prefix}/_native/c/api.h"], stub = "{prefix}/_native/_native_c.pyi" }},',
+            f'  {{ module = "{import_name}._native._fast", language = "cython", '
+            f'sources = ["{prefix}/_native/cython/_fast.pyx"], stub = "{prefix}/_native/_fast.pyi" }},',
             "]",
         ]
     )
@@ -129,8 +130,32 @@ def _enable_foreign(repo: Path) -> None:
     path.write_text(text, encoding="utf-8")
 
 
-def _smoke_native(repo: Path, wheel: Path, import_name: str) -> None:
-    venv = Path(tempfile.mkdtemp(prefix="scaffold-native-venv-"))
+def _enable_nested_pyx(repo: Path) -> None:
+    config = meta.load_config(repo)
+    import_name = str(config["import_name"])
+    prefix = f"src/{import_name}"
+    nested = repo / prefix / "_native" / "quick"
+    nested.mkdir(parents=True, exist_ok=True)
+    (nested / "__init__.py").write_text("", encoding="utf-8")
+    (nested / "_tiny.pyx").write_text("def cube(x):\n    return x * x * x\n", encoding="utf-8")
+    (nested / "_tiny.pyi").write_text("def cube(x: int) -> int: ...\n", encoding="utf-8")
+    path = repo / "pyproject.toml"
+    text = path.read_text(encoding="utf-8")
+    text = text.replace('requires = [\n  "setuptools>=68",', 'requires = [\n  "Cython>=3",\n  "setuptools>=68",')
+    replacement = "\n".join(
+        [
+            "extensions = [",
+            f'  {{ module = "{import_name}._native.quick._tiny", language = "cython", '
+            f'sources = ["{prefix}/_native/quick/_tiny.pyx"], stub = "{prefix}/_native/quick/_tiny.pyi" }},',
+            "]",
+        ]
+    )
+    text = text.replace("extensions = []", replacement)
+    path.write_text(text, encoding="utf-8")
+
+
+def _smoke_wheel(wheel: Path, code: str) -> None:
+    venv = Path(tempfile.mkdtemp(prefix="scaffold-smoke-venv-"))
     try:
         subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
         python = venv / "bin" / "python"
@@ -142,20 +167,25 @@ def _smoke_native(repo: Path, wheel: Path, import_name: str) -> None:
             capture_output=True,
         )
         smoke = subprocess.run(
-            [
-                str(python),
-                "-c",
-                f"from {import_name}._native_c import add; from {import_name}._fast import square; "
-                "assert add(2, 3) == 5 and square(4) == 16",
-            ],
+            [str(python), "-c", code],
             capture_output=True,
             text=True,
             check=False,
         )
         if smoke.returncode != 0:
-            raise RuntimeError(f"native smoke failed: {smoke.stdout}\n{smoke.stderr}")
+            raise RuntimeError(f"wheel smoke failed: {smoke.stdout}\n{smoke.stderr}")
     finally:
         shutil.rmtree(venv, ignore_errors=True)
+
+
+def _smoke_native(repo: Path, wheel: Path, import_name: str) -> None:
+    del repo
+    _smoke_wheel(
+        wheel,
+        f"from {import_name}._native._native_c import add; "
+        f"from {import_name}._native._fast import square; "
+        "assert add(2, 3) == 5 and square(4) == 16",
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -171,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
             if not wheel.name.endswith("-py3-none-any.whl"):
                 raise RuntimeError(f"pure wheel unexpected: {wheel.name}")
             if any(name.startswith(f"{import_name}/gui/") for name in names):
-                raise RuntimeError("pure CLI wheel leaked GUI source")
+                raise RuntimeError("pure headless wheel leaked GUI source")
 
         _run_variant("pure-python", lambda repo: None, expect_pure)
 
@@ -195,11 +225,11 @@ def main(argv: list[str] | None = None) -> int:
             import_name = str(info["import_name"])
             if wheel.name.endswith("-none-any.whl"):
                 raise RuntimeError("foreign extensions require a platform wheel")
-            if f"{import_name}/_native_c.pyi" not in names or f"{import_name}/_fast.pyi" not in names:
+            if f"{import_name}/_native/_native_c.pyi" not in names or f"{import_name}/_native/_fast.pyi" not in names:
                 raise RuntimeError("foreign extension stubs missing from wheel")
-            if not any(name.startswith(f"{import_name}/_native_c") and name.endswith(".so") for name in names):
+            if not any(name.startswith(f"{import_name}/_native/_native_c") and name.endswith(".so") for name in names):
                 raise RuntimeError("C extension missing from wheel")
-            if not any(name.startswith(f"{import_name}/_fast") and name.endswith(".so") for name in names):
+            if not any(name.startswith(f"{import_name}/_native/_fast") and name.endswith(".so") for name in names):
                 raise RuntimeError("Cython foreign extension missing from wheel")
 
         work = Path(tempfile.mkdtemp(prefix="scaffold-capability-foreign-"))
@@ -212,7 +242,35 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[capabilities] OK foreign-c-cython: {wheel.name}")
         finally:
             shutil.rmtree(work, ignore_errors=True)
-        print("[capabilities] OK (pure, cython-scope, foreign-c-cython)")
+
+        def expect_nested_pyx(wheel: Path, info: dict[str, object]) -> None:
+            names = set(info["names"])  # type: ignore[arg-type]
+            import_name = str(info["import_name"])
+            if wheel.name.endswith("-none-any.whl"):
+                raise RuntimeError("nested pure-pyx extension requires a platform wheel")
+            if f"{import_name}/_native/quick/_tiny.pyi" not in names:
+                raise RuntimeError("nested pure-pyx stub missing from wheel")
+            if f"{import_name}/_native/quick/__init__.py" not in names:
+                raise RuntimeError("nested pure-pyx package __init__.py missing from wheel")
+            if not any(
+                name.startswith(f"{import_name}/_native/quick/_tiny") and name.endswith(".so") for name in names
+            ):
+                raise RuntimeError("nested pure-pyx extension missing from wheel")
+
+        work = Path(tempfile.mkdtemp(prefix="scaffold-capability-nested-pyx-"))
+        try:
+            repo = _copy_repo(work / "repo")
+            _enable_nested_pyx(repo)
+            wheel, info = _build_and_install(repo)
+            expect_nested_pyx(wheel, info)
+            _smoke_wheel(
+                wheel,
+                f"from {info['import_name']}._native.quick._tiny import cube; assert cube(3) == 27",
+            )
+            print(f"[capabilities] OK nested-pure-pyx: {wheel.name}")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        print("[capabilities] OK (pure, cython-scope, foreign-c-cython, nested-pure-pyx)")
         return 0
     except Exception as exc:
         print(f"[capabilities] FAIL: {exc}", file=sys.stderr)

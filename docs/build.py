@@ -18,7 +18,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE_DIR = ROOT / "docs/sphinx/source"
 OUTPUT_DIR = ROOT / "docs/sphinx/build/html"
 DOCTREES_DIR = ROOT / "docs/sphinx/build/doctrees"
-TITLE_CARD = ROOT / "docs/images/ALL_title_card.png"
+IMAGES_SOURCE = ROOT / "docs/images"
+SPHINX_IMAGES_DIR = ROOT / "docs/sphinx/images"
+LOGO = IMAGES_SOURCE / "OUT_logo.svg"
+FAVICON = IMAGES_SOURCE / "ALL_logo.jpg"
+TITLE_CARD = IMAGES_SOURCE / "ALL_title_card.png"
 OUTPUT_PATH = "docs/sphinx/build/html"
 
 
@@ -43,12 +47,49 @@ def _validate_doc_sources(source_dir: Path = SOURCE_DIR) -> list[str]:
     return problems
 
 
+def _copy_images() -> None:
+    """Mirror docs/images into docs/sphinx/images for Sphinx html_logo/favicon."""
+    for asset in (LOGO, FAVICON, TITLE_CARD):
+        if not asset.is_file():
+            raise SystemExit(f"[docs] required image asset missing: {asset}")
+    if SPHINX_IMAGES_DIR.exists():
+        shutil.rmtree(SPHINX_IMAGES_DIR)
+    SPHINX_IMAGES_DIR.mkdir(parents=True, exist_ok=True)
+    for source in sorted(IMAGES_SOURCE.iterdir()):
+        if source.is_file():
+            shutil.copy2(source, SPHINX_IMAGES_DIR / source.name)
+
+
 def _copy_title_card(output_dir: Path) -> None:
     if not TITLE_CARD.is_file():
         raise SystemExit(f"[docs] title card missing: {TITLE_CARD}")
     images = output_dir / "_images"
     images.mkdir(parents=True, exist_ok=True)
     shutil.copy2(TITLE_CARD, images / "ALL_title_card.png")
+
+
+def _validate_output_assets(output_dir: Path) -> list[str]:
+    problems: list[str] = []
+    index_html = output_dir / "index.html"
+    if not index_html.is_file():
+        problems.append(f"expected output missing: {index_html}")
+    else:
+        html_text = index_html.read_text(encoding="utf-8", errors="replace")
+        if "logo" not in html_text.lower():
+            problems.append("index.html does not reference the documentation logo")
+        lower = html_text.lower()
+        if "shortcut icon" not in lower and 'rel="icon"' not in lower and "favicon" not in lower:
+            problems.append("index.html does not reference the favicon")
+    static = output_dir / "_static"
+    if not static.is_dir():
+        problems.append("docs output is missing _static/")
+    else:
+        names = {path.name for path in static.rglob("*") if path.is_file()}
+        if not any("OUT_logo" in name or name.startswith("logo") for name in names):
+            problems.append("docs output is missing the copied logo asset")
+        if not any("ALL_logo" in name or "favicon" in name.lower() for name in names):
+            problems.append("docs output is missing the copied favicon asset")
+    return problems
 
 
 def build(*, strict: bool = True, clean: bool = False) -> int:
@@ -59,6 +100,7 @@ def build(*, strict: bool = True, clean: bool = False) -> int:
         return 1
     if clean:
         shutil.rmtree(ROOT / "docs/sphinx/build", ignore_errors=True)
+    _copy_images()
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     cmd = [
         sys.executable,
@@ -80,6 +122,11 @@ def build(*, strict: bool = True, clean: bool = False) -> int:
     index_html = OUTPUT_DIR / "index.html"
     if not index_html.is_file():
         print(f"[docs] expected output missing: {index_html}", file=sys.stderr)
+        return 1
+    asset_problems = _validate_output_assets(OUTPUT_DIR)
+    if asset_problems:
+        for problem in asset_problems:
+            print(f"[docs] {problem}", file=sys.stderr)
         return 1
     print(f"[docs] OK: {OUTPUT_PATH} ({index_html.stat().st_size} bytes index.html)")
     return 0

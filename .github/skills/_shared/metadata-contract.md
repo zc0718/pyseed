@@ -12,10 +12,16 @@ Important invariants:
   derived with `importlib.metadata`; there is no second version literal.
 - `[tool.pyseed].is_template` is `true` only in the upstream template repository.
 - `[tool.pyseed].import_name` (or normalized `[project].name`) determines `src/<pkg>/`.
-- Capability switches: `coverage.all`, `cython.scope`, `foreign.extensions`,
-  `interop.backend`/`targets`, `gui.desktop`/`web`, `release.platforms`, and
-  `workflow_triggers.*`. Full field semantics and dependency rules live in
-  `.github/misc/CONTRACTS.md`; the editor schema is `.github/misc/pyproject.schema.json`.
+- Capability switches: `coverage.all`, `imports.budget_ms`/`forbidden`, `cython.scope`,
+  `foreign.extensions`, `interop.backend`/`targets`, `gui.desktop`/`web`,
+  `release.platforms`, and `workflow_triggers.*` (including `gui_package`). Full field
+  semantics and dependency rules live in `.github/misc/CONTRACTS.md`; the editor schema
+  is `.github/misc/pyproject.schema.json`.
+- `imports` is the lazy umbrella guard: `budget_ms` bounds the median `import <package>`
+  time and `forbidden` lists third-party modules that must not load eagerly.
+- `release.platforms` drives both the headless wheel matrix and the `:art:` desktop
+  matrix; the web GUI container is always Linux. Template GUI skeletons are independent
+  of core and checked by `gates.py gui-contract`.
 - `tool.pyseed.coverage.all` is judged from raw hit/found counts and is a ratchet: raise
   it with tests, lower it only with a recorded reason.
 - Do not add a second configuration file (no `metadata.json`, no extra YAML switches).

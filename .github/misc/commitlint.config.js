@@ -1,4 +1,4 @@
-// Canonical commit gate: <type>(:emoji:): <description>; see .github/skills/_shared/gitmoji.md.
+// Canonical commit gate: <type>(:one-emoji:): <description>; see .github/skills/_shared/gitmoji.md.
 // headerPattern must stay identical to .releaserc.json parserOpts (emoji <-> scope).
 const canonical = require('./commitlint-plugin-canonical');
 

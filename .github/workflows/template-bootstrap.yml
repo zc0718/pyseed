@@ -1,8 +1,7 @@
 name: Template bootstrap
 
 on:
-  push:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       package_name:
         description: Optional distribution name override for non-identifier repository names
@@ -17,10 +16,6 @@ on:
 
 permissions:
   contents: write
-
-concurrency:
-  group: template-bootstrap-${{ github.repository }}
-  cancel-in-progress: false
 
 jobs:
   bootstrap:
@@ -38,8 +33,8 @@ jobs:
       - name: Detect template initialization
         id: detect
         env:
-          INPUT_PACKAGE_NAME: ${{ github.event.inputs.package_name || '' }}
-          INPUT_IMPORT_NAME: ${{ github.event.inputs.import_name || '' }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name || '' }}
+          INPUT_IMPORT_NAME: ${{ inputs.import_name || '' }}
         run: |
           args=()
           if [ -n "$INPUT_PACKAGE_NAME" ]; then args+=(--name "$INPUT_PACKAGE_NAME"); fi

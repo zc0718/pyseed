@@ -349,7 +349,7 @@ def _rewrite_project_file(path: Path, old_import: str, old_dist: str, new_import
         # Keep config namespace tokens such as `[tool.pyseed]` / `tool.pyseed.*` intact.
         return re.sub(rf"(?<![.\w-]){re.escape(token)}(?![.\w-])", replacement, source)
 
-    # Remaining standalone old identity tokens are prose/CLI/distribution/string names.
+    # Remaining standalone old identity tokens are prose/distribution/string names.
     if path.suffix in {".py", ".pyi"}:
         text = bare(old_import, new_dist, text)
         text = bare(old_dist, new_dist, text)
@@ -381,11 +381,17 @@ def _rewrite_contract(root: Path, old_dist: str, old_import: str, new_dist: str,
     if not isinstance(data, dict):
         return False
     data["module"] = new_import
-    cli = data.get("cli")
-    if isinstance(cli, dict):
-        command = str(cli.get("command", ""))
-        if command in {old_dist, old_import}:
-            cli["command"] = new_dist
+    symbols = data.get("symbols")
+    if isinstance(symbols, dict):
+        for entry in symbols.values():
+            if not isinstance(entry, dict):
+                continue
+            provider = entry.get("provider")
+            if isinstance(provider, str):
+                if provider == old_import:
+                    entry["provider"] = new_import
+                elif provider.startswith(f"{old_import}:") or provider.startswith(f"{old_import}."):
+                    entry["provider"] = f"{new_import}{provider[len(old_import) :]}"
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return True
 

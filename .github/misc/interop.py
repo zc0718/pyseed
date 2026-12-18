@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate external-language interoperability artifacts from [tool.pyseed.interop].
 
-The CLI wheel never contains these artifacts.  When no targets are configured
+The headless wheel never contains these artifacts.  When no targets are configured
 the script is a clean no-op and requires no SWIG installation; when targets are
 present it requires SWIG (and for csharp, dotnet when --smoke is requested) and
 fails loudly if a required toolchain is missing.

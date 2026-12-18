@@ -20,6 +20,22 @@ the package stubs, without importing implementation modules.
    :returns: ``Hello, <name>!``
    :rtype: str
 
-The generated review checklist lives at
+.. py:function:: hello_package()
+
+   Return a greeting from the example ``hello/`` subpackage.
+
+   :returns: ``Hello from a package!``
+   :rtype: str
+
+.. py:function:: hello_pyseed()
+
+   Return a greeting from the example ``hello_module.py`` single module.
+
+   :returns: ``Hello from a single module!``
+   :rtype: str
+
+The public symbols are resolved lazily from ``_private/``, the ``hello/``
+subpackage and ``hello_module.py`` through ``__init__.py``'s ``__all__`` and
+``_LAZY`` map. The generated review checklist lives at
 ``.github/misc/contracts/CHECKLIST.md``; update the contract and regenerate
 the checklist when a public symbol changes.

@@ -14,8 +14,11 @@ license: Apache-2.0
 - Interop binds a language-neutral C ABI facade, not CPython objects: enabling targets
   requires native C/C++ (or C ABI via Fortran shim) sources declared in
   `[tool.pyseed.foreign].extensions`, plus an existing `.i` interface under `src/`.
+- Template native examples live under `src/<import_name>/_native/{c,cython,swig}/`;
+  `_api.i` includes `<import_name>/_native/c/api.h`, and extension modules are
+  `<import_name>._native._native_c` / `<import_name>._native._fast`.
 - Generated wrappers, shared libraries and language bindings are release artifacts and
-  never enter the CLI wheel. Document consumers in `docs/` with a minimal smoke example
-  (for example a C# console consumer).
+  never enter the headless wheel. Document consumers in `docs/` with a minimal smoke
+  example (for example a C# console consumer).
 - Validate with `python .github/misc/gates.py config` and `metadata`; unknown language,
   missing interface or pure-Python project with interop enabled must fail loudly.

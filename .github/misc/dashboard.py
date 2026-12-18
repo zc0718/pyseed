@@ -33,15 +33,27 @@ def _parse_results(raw: str) -> dict[str, str]:
 def render(decisions: dict[str, object], results: dict[str, str]) -> str:
     lines = [triggers.render_summary(decisions), "", "### Job results", "", "| job | result |", "|---|---|"]
     for name, status in results.items():
-        marker = "OK" if status == "success" else ("SKIP" if status == "skipped" else "RED")
+        if status == "success":
+            marker = "OK"
+        elif status == "skipped":
+            marker = "SKIP"
+        elif status == "cancelled":
+            marker = "CANCELLED"
+        else:
+            marker = "RED"
         lines.append(f"| {name} | {marker} ({status}) |")
-    failures = [name for name, status in results.items() if status not in {"success", "skipped"}]
+    failures = [name for name, status in results.items() if status not in {"success", "skipped", "cancelled"}]
+    cancelled = [name for name, status in results.items() if status == "cancelled"]
     if failures:
         lines += [
             "",
             f"**Failed jobs:** {', '.join(failures)}. See the job logs for the failing gate; "
             "setup/tool errors use exit 2, gate failures exit 1.",
         ]
+        if cancelled:
+            lines.append(f"**Cancelled jobs (not failures):** {', '.join(cancelled)}.")
+    elif cancelled:
+        lines += ["", f"**Cancelled jobs (not failures):** {', '.join(cancelled)}."]
     else:
         lines += ["", "All selected lines and preflight gates passed."]
     return "\n".join(lines)
@@ -71,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.summary_path:
         with Path(args.summary_path).open("a", encoding="utf-8") as handle:
             handle.write(text + "\n")
-    failures = [name for name, status in results.items() if status not in {"success", "skipped"}]
+    failures = [name for name, status in results.items() if status not in {"success", "skipped", "cancelled"}]
     if failures:
         print(f"::error::CI dashboard: failing jobs: {', '.join(failures)}")
         return 1

@@ -47,6 +47,8 @@ def test_pr_shift_left_and_emoji_docs(tmp_path: Path) -> None:
         "docs": True,
         "security_scan": True,
         "release": False,
+        "gui_package": False,
+        "bootstrap": False,
     }
     assert "never on PR" in str(result["reasons"]["release"])
 
@@ -65,6 +67,8 @@ def test_push_single_emoji_and_release_forces_required_lines(tmp_path: Path) -> 
     assert decisions["docs"] is False
     assert decisions["security_scan"] is False
     assert decisions["release"] is False
+    assert decisions["gui_package"] is False
+    assert decisions["bootstrap"] is False
 
     release = triggers.compute_decisions(root, messages=["feat(:package:): ship it"], event_name="push")
     decisions = release["decisions"]
@@ -74,6 +78,8 @@ def test_push_single_emoji_and_release_forces_required_lines(tmp_path: Path) -> 
     assert decisions["tests"] is True
     assert decisions["security_scan"] is True
     assert decisions["docs"] is False
+    assert decisions["gui_package"] is False
+    assert decisions["bootstrap"] is False
 
 
 def test_disabled_switches_and_dispatch(tmp_path: Path) -> None:
@@ -88,7 +94,7 @@ def test_disabled_switches_and_dispatch(tmp_path: Path) -> None:
 
     result = triggers.compute_decisions(
         root,
-        messages=["feat(:building_construction: :book: :package:): all"],
+        messages=["feat(:building_construction:): build only"],
         event_name="workflow_dispatch",
     )
     decisions = result["decisions"]
@@ -97,6 +103,17 @@ def test_disabled_switches_and_dispatch(tmp_path: Path) -> None:
     assert decisions["docs"] is False
     assert decisions["release"] is False
     assert "disabled" in str(result["reasons"]["release"])
+
+    invalid = triggers.compute_decisions(
+        root,
+        messages=["feat(:building_construction: :book:): multi token is not valid"],
+        event_name="push",
+    )
+    invalid_decisions = invalid["decisions"]
+    assert isinstance(invalid_decisions, dict)
+    assert invalid_decisions["build"] is False
+    assert invalid_decisions["docs"] is False
+    assert invalid["invalid_scopes"]
 
     dispatch = triggers.compute_decisions(
         root, messages=["feat(:building_construction:): build"], event_name="workflow_dispatch"
@@ -122,9 +139,83 @@ def test_outputs_and_messages(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     assert "build=false" in text
     assert "tests=true" in text
     assert "security_scan=true" in text
+    assert "gui_package=false" in text
+    assert "bootstrap=false" in text
     summary = triggers.render_summary(result)
     assert "CI decision board" in summary
     assert "tests" in summary
+    assert "bootstrap" in summary
+
+
+def test_body_emoji_and_gui_token(tmp_path: Path) -> None:
+    import triggers
+
+    root = _minimal_root(tmp_path)
+    body = triggers.compute_decisions(
+        root,
+        messages=["fix(:beer:): body mentions :shield: only"],
+        event_name="push",
+    )
+    body_decisions = body["decisions"]
+    assert isinstance(body_decisions, dict)
+    assert body_decisions["tests"] is True
+    assert body_decisions["security_scan"] is False
+
+    gui = triggers.compute_decisions(root, messages=["feat(:art:): GUI shell"], event_name="push")
+    gui_decisions = gui["decisions"]
+    assert isinstance(gui_decisions, dict)
+    assert gui_decisions["gui_package"] is True
+    assert gui_decisions["build"] is False
+    assert gui_decisions["release"] is False
+
+
+def test_bootstrap_decision_rules(tmp_path: Path) -> None:
+    import triggers
+
+    root = _minimal_root(tmp_path)
+    pyproject = root / "pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8").replace("schema = 1\n", "schema = 1\nis_template = true\n")
+    text = text.replace('scaffold = "1.0.0"', 'scaffold = "1.0.0"\ntemplate_repository = "owner/pyseed"')
+    pyproject.write_text(text, encoding="utf-8")
+
+    initial = triggers.compute_decisions(
+        root,
+        messages=["Initial commit"],
+        event_name="push",
+        event={"created": True, "before": "0" * 40, "repository": {"full_name": "owner/new-project"}},
+    )
+    initial_decisions = initial["decisions"]
+    assert isinstance(initial_decisions, dict)
+    assert initial_decisions["bootstrap"] is True
+
+    ordinary = triggers.compute_decisions(
+        root,
+        messages=["docs(:book:): change"],
+        event_name="push",
+        event={"created": False, "before": "a" * 40, "repository": {"full_name": "owner/new-project"}},
+    )
+    assert isinstance(ordinary["decisions"], dict)
+    assert ordinary["decisions"]["bootstrap"] is False
+
+    dispatch = triggers.compute_decisions(
+        root,
+        messages=[],
+        event_name="workflow_dispatch",
+        event={"repository": {"full_name": "owner/new-project"}},
+        package_name="demo-pkg",
+        import_name="demo_pkg",
+    )
+    assert isinstance(dispatch["decisions"], dict)
+    assert dispatch["decisions"]["bootstrap"] is True
+
+    upstream = triggers.compute_decisions(
+        root,
+        messages=["Initial commit"],
+        event_name="push",
+        event={"created": True, "before": "0" * 40, "repository": {"full_name": "owner/pyseed"}},
+    )
+    assert isinstance(upstream["decisions"], dict)
+    assert upstream["decisions"]["bootstrap"] is False
 
 
 def test_release_version_updates_only_project_version(tmp_path: Path) -> None:

@@ -497,7 +497,46 @@ def _layout_problems(root: Path, config: dict[str, Any], files: set[str] | None 
     if not (package_dir / "py.typed").is_file():
         problems.append(f"layout: src/{import_name}/py.typed is missing")
 
-    # Public modules may not import the private implementation; only _private/** is private.
+    # Every Python package directory below src/<pkg>/ needs __init__.py.  Build-source-only
+    # buckets under _native/ (c/cython/swig) contain no .py/.pyi files and are exempt.
+    pkg_prefix = f"src/{import_name}"
+    py_parent_dirs: set[str] = set()
+    for rel in files:
+        if not rel.startswith(f"{pkg_prefix}/") or not rel.endswith((".py", ".pyi")):
+            continue
+        parts = rel[len(pkg_prefix) + 1 :].split("/")
+        for index in range(1, len(parts)):
+            py_parent_dirs.add("/".join(parts[:index]))
+    ext_parent_dirs: set[str] = set()
+    foreign_tbl = config.get("foreign") if isinstance(config.get("foreign"), dict) else {}
+    for extension in foreign_tbl.get("extensions") or []:
+        module = str(extension.get("module", "")) if isinstance(extension, dict) else ""
+        if module.startswith(f"{import_name}."):
+            module_parts = module[len(import_name) + 1 :].split(".")
+            for index in range(1, len(module_parts)):
+                ext_parent_dirs.add("/".join(module_parts[:index]))
+    for rel_dir in sorted(py_parent_dirs | ext_parent_dirs):
+        init_rel = f"{pkg_prefix}/{rel_dir}/__init__.py"
+        if init_rel not in files:
+            problems.append(f"layout: Python package directory src/{import_name}/{rel_dir}/ is missing __init__.py")
+
+    def _type_checking_nodes(tree: ast.AST) -> set[int]:
+        guarded: set[int] = set()
+        for statement in getattr(tree, "body", []):
+            if isinstance(statement, ast.If):
+                test = statement.test
+                is_type_checking = (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
+                    isinstance(test, ast.Attribute)
+                    and test.attr == "TYPE_CHECKING"
+                    and isinstance(test.value, ast.Name)
+                    and test.value.id == "typing"
+                )
+                if is_type_checking:
+                    guarded.update(id(child) for child in ast.walk(statement))
+        return guarded
+
+    # Public modules may not import the private implementation at runtime.  The package
+    # umbrella (__init__.py) may name providers lazily and use TYPE_CHECKING imports.
     import_private_patterns = (f"{import_name}._private", "._private")
     for path in sorted(package_dir.rglob("*.py")):
         if "__pycache__" in path.parts:
@@ -510,13 +549,18 @@ def _layout_problems(root: Path, config: dict[str, Any], files: set[str] | None 
         except SyntaxError as exc:
             problems.append(f"layout: cannot parse {_rel(path, root)}: {exc}")
             continue
+        guarded = _type_checking_nodes(tree) if path.name == "__init__.py" else set()
         for node in ast.walk(tree):
+            if id(node) in guarded:
+                continue
             modules: list[str] = []
             if isinstance(node, ast.Import):
                 modules = [alias.name for alias in node.names]
             elif isinstance(node, ast.ImportFrom):
                 if node.level and node.module:
                     modules = [f".{node.module}"]
+                elif node.level and not node.module:
+                    modules = [f".{alias.name}" for alias in node.names]
                 elif node.module:
                     modules = [node.module]
             for module in modules:
@@ -633,6 +677,172 @@ def cmd_neutral(args: argparse.Namespace) -> int:
     return 0
 
 
+def _workflow_on_values(doc: dict[str, Any]) -> set[str]:
+    section = doc.get("on", doc.get(True))  # PyYAML treats unquoted `on` as boolean True
+    if isinstance(section, dict):
+        return {str(key) for key in section}
+    if isinstance(section, str):
+        return {section}
+    if isinstance(section, list):
+        return {str(item) for item in section}
+    return set()
+
+
+def _ci_wiring_problems(root: Path) -> list[str]:
+    _require_module("yaml", "install dev dependencies: python -m pip install -e '.[dev]'")
+    import yaml
+
+    problems: list[str] = []
+    workflows_dir = Path(root) / ".github/workflows"
+    files = sorted(workflows_dir.glob("*.y*ml")) if workflows_dir.is_dir() else []
+    if not files:
+        return problems
+    orchestrator = workflows_dir / "ci-orchestrator.yml"
+    if not orchestrator.is_file():
+        return ["ci-policy: ci-orchestrator.yml is required as the single event-entry workflow"]
+    loaded: dict[str, dict[str, Any]] = {}
+    on_values: dict[str, set[str]] = {}
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        try:
+            parsed = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            problems.append(f"ci-policy: cannot parse workflow {rel}: {exc}")
+            continue
+        if not isinstance(parsed, dict):
+            problems.append(f"ci-policy: workflow {rel} must be a YAML mapping")
+            continue
+        loaded[rel] = parsed
+        events = _workflow_on_values(parsed)
+        on_values[rel] = events
+        if path != orchestrator and events != {"workflow_call"}:
+            problems.append(
+                f"ci-policy: {rel} must declare only workflow_call (ci-orchestrator.yml is the sole event entry)"
+            )
+    orchestrator_rel = orchestrator.relative_to(root).as_posix()
+    if orchestrator_rel in on_values:
+        if not on_values[orchestrator_rel]:
+            problems.append("ci-policy: ci-orchestrator.yml has no event trigger")
+        if "workflow_call" in on_values[orchestrator_rel]:
+            problems.append("ci-policy: ci-orchestrator.yml must not be a reusable workflow_call entry")
+
+    reusable = {
+        path.relative_to(root).as_posix()
+        for path in files
+        if path != orchestrator and "workflow_call" in on_values.get(path.relative_to(root).as_posix(), set())
+    }
+    called_by_orchestrator: set[str] = set()
+    orchestrator_doc = loaded.get(orchestrator_rel, {})
+    orchestrator_jobs = orchestrator_doc.get("jobs") if isinstance(orchestrator_doc, dict) else None
+    if not isinstance(orchestrator_jobs, dict) or not orchestrator_jobs:
+        problems.append("ci-policy: ci-orchestrator.yml must define jobs")
+        orchestrator_jobs = {}
+    local_uses_re = re.compile(r"^\./\.github/workflows/([A-Za-z0-9_.-]+\.ya?ml)$")
+    for path in files:
+        rel = path.relative_to(root).as_posix()
+        doc = loaded.get(rel, {})
+        jobs = doc.get("jobs") if isinstance(doc, dict) else None
+        for job_name, job in (jobs or {}).items() if isinstance(jobs, dict) else []:
+            if not isinstance(job, dict):
+                continue
+            uses = str(job.get("uses", "") or "")
+            if not uses.startswith("./"):
+                continue
+            match = local_uses_re.match(uses)
+            if not match:
+                problems.append(f"ci-policy: {rel} job '{job_name}' has invalid local uses '{uses}'")
+                continue
+            target_rel = f".github/workflows/{match.group(1)}"
+            if not (Path(root) / target_rel).is_file():
+                problems.append(f"ci-policy: {rel} job '{job_name}' references missing local workflow '{target_rel}'")
+                continue
+            if rel == orchestrator_rel:
+                called_by_orchestrator.add(target_rel)
+    for orphan in sorted(reusable - called_by_orchestrator):
+        problems.append(f"ci-policy: reusable workflow {orphan} is not called by ci-orchestrator.yml")
+    for target in sorted(called_by_orchestrator):
+        if target not in reusable:
+            problems.append(f"ci-policy: local workflow {target} is called but does not declare workflow_call")
+
+    job_names = set(orchestrator_jobs) if isinstance(orchestrator_jobs, dict) else set()
+    dashboard_job = orchestrator_jobs.get("dashboard") if isinstance(orchestrator_jobs, dict) else None
+    if not isinstance(dashboard_job, dict):
+        problems.append("ci-policy: ci-orchestrator.yml must define a dashboard job")
+    else:
+        raw_needs = dashboard_job.get("needs", [])
+        if isinstance(raw_needs, list):
+            dashboard_needs = {str(item) for item in raw_needs}
+        else:
+            dashboard_needs = {str(raw_needs)} if raw_needs else set()
+        expected_reported = job_names - {"dashboard"}
+        missing_needs = sorted(expected_reported - dashboard_needs)
+        if missing_needs:
+            problems.append(f"ci-policy: dashboard.needs is missing orchestrator jobs: {', '.join(missing_needs)}")
+        results_names: set[str] = set()
+        for step in dashboard_job.get("steps") or []:
+            if isinstance(step, dict):
+                env = step.get("env")
+                if isinstance(env, dict) and isinstance(env.get("RESULTS"), str):
+                    results_names.update(re.findall(r"(?:^|,)\s*([A-Za-z0-9_-]+)\s*=", env["RESULTS"]))
+        missing_results = sorted(expected_reported - results_names)
+        if missing_results:
+            problems.append(f"ci-policy: dashboard RESULTS is missing orchestrator jobs: {', '.join(missing_results)}")
+
+    gitmoji_path = Path(root) / ".github/misc/gitmoji.json"
+    if not gitmoji_path.is_file():
+        problems.append("ci-policy: .github/misc/gitmoji.json is missing")
+    else:
+        try:
+            mapping = json.loads(gitmoji_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"ci-policy: cannot read gitmoji.json: {exc}")
+            mapping = {}
+        tokens = mapping.get("tokens") if isinstance(mapping, dict) else None
+        if not isinstance(tokens, dict) or not tokens:
+            problems.append("ci-policy: gitmoji.json must define a non-empty tokens mapping")
+        else:
+            mapped_lines = {str(value) for value in tokens.values()}
+            unknown = sorted(mapped_lines - set(meta.WORKFLOW_TRIGGERS))
+            if unknown:
+                problems.append(f"ci-policy: gitmoji.json maps unknown workflow triggers: {', '.join(unknown)}")
+            missing_lines = sorted(set(meta.WORKFLOW_TRIGGERS) - mapped_lines)
+            if missing_lines:
+                problems.append(f"ci-policy: gitmoji.json is missing trigger mappings: {', '.join(missing_lines)}")
+
+    metadata_path = workflows_dir / "metadata-controller.yml"
+    metadata_doc = loaded.get(metadata_path.relative_to(root).as_posix(), {})
+    expected_outputs = set(meta.WORKFLOW_TRIGGERS) | {"bootstrap"}
+    if not metadata_doc:
+        problems.append("ci-policy: metadata-controller.yml is missing or unreadable")
+    else:
+        on_section = metadata_doc.get("on", metadata_doc.get(True))
+        outputs = (
+            on_section.get("workflow_call", {}).get("outputs", {})
+            if isinstance(on_section, dict) and isinstance(on_section.get("workflow_call"), dict)
+            else {}
+        )
+        if not isinstance(outputs, dict):
+            outputs = {}
+        missing_outputs = sorted(expected_outputs - set(outputs))
+        if missing_outputs:
+            problems.append(
+                f"ci-policy: metadata-controller workflow_call outputs missing: {', '.join(missing_outputs)}"
+            )
+        decide_jobs = metadata_doc.get("jobs") if isinstance(metadata_doc.get("jobs"), dict) else {}
+        decide_job = decide_jobs.get("decide") if isinstance(decide_jobs, dict) else None
+        job_outputs = decide_job.get("outputs", {}) if isinstance(decide_job, dict) else {}
+        if not isinstance(job_outputs, dict):
+            job_outputs = {}
+        missing_job_outputs = sorted(expected_outputs - set(job_outputs))
+        if missing_job_outputs:
+            problems.append(f"ci-policy: metadata-controller decide.outputs missing: {', '.join(missing_job_outputs)}")
+        orchestrator_text = orchestrator.read_text(encoding="utf-8", errors="replace")
+        for key in sorted(expected_outputs):
+            if f"needs.decisions.outputs.{key}" not in orchestrator_text:
+                problems.append(f"ci-policy: ci-orchestrator.yml does not consume decisions output '{key}'")
+    return problems
+
+
 def _ci_policy_problems(root: Path) -> list[str]:
     problems: list[str] = []
     workflows_dir = Path(root) / ".github/workflows"
@@ -689,6 +899,7 @@ def _ci_policy_problems(root: Path) -> list[str]:
                     problems.append(
                         f"ci-policy: {where} runs '{script}', declared heavy check '{check_id}'; keep it out of CI"
                     )
+    problems.extend(_ci_wiring_problems(root))
     return problems
 
 
@@ -717,9 +928,15 @@ def _docs_contract_problems(root: Path) -> list[str]:
         for forbidden in ("sphinx.ext.autodoc", "sphinx.ext.viewcode", "sphinx.ext.linkcode"):
             if forbidden in text:
                 problems.append(f"docs/build.py references forbidden extension {forbidden}")
-    title_card = Path(root) / "docs/images/ALL_title_card.png"
-    if not title_card.is_file():
-        problems.append("docs/images/ALL_title_card.png is missing")
+        if "_copy_images" not in text:
+            problems.append("docs/build.py must mirror docs/images into docs/sphinx/images via _copy_images")
+        for asset_name in ("OUT_logo.svg", "ALL_logo.jpg"):
+            if asset_name not in text:
+                problems.append(f"docs/build.py must reference required docs asset {asset_name}")
+    for asset_rel in ("docs/images/ALL_title_card.png", "docs/images/OUT_logo.svg", "docs/images/ALL_logo.jpg"):
+        asset = Path(root) / asset_rel
+        if not asset.is_file():
+            problems.append(f"{asset_rel} is missing")
     conf = Path(root) / "docs/sphinx/source/conf.py"
     index = Path(root) / "docs/sphinx/source/index.rst"
     if not conf.is_file():
@@ -732,6 +949,18 @@ def _docs_contract_problems(root: Path) -> list[str]:
         for setting in ("html_show_sourcelink", "html_copy_source"):
             if not re.search(rf"^{setting}\s*=\s*False\s*$", conf_text, re.M):
                 problems.append(f"conf.py must set {setting} = False")
+        for setting, expected in (
+            ("html_logo", "../images/OUT_logo.svg"),
+            ("html_favicon", "../images/ALL_logo.jpg"),
+        ):
+            if not re.search(rf"^{setting}\s*=\s*['\"]{re.escape(expected)}['\"]\s*$", conf_text, re.M):
+                problems.append(f"conf.py must set {setting} = '{expected}'")
+        if not re.search(r"^html_static_path\s*=\s*\[[^\]]*['\"]_static['\"]", conf_text, re.M):
+            problems.append("conf.py must include '_static' in html_static_path")
+        if "custom.css" not in conf_text:
+            problems.append("conf.py must load custom.css from _static")
+    if not (Path(root) / "docs/sphinx/source/_static/custom.css").is_file():
+        problems.append("docs/sphinx/source/_static/custom.css is missing")
     if not index.is_file():
         problems.append("docs/sphinx/source/index.rst is missing")
     contract_path = Path(root) / ".github/misc/contracts/public_api.json"
@@ -788,25 +1017,15 @@ def _inspect_public_api(root: Path, import_name: str) -> dict[str, Any]:
         if not hasattr(module, name):
             symbols[name] = {"kind": "missing", "signature": None}
             continue
-        kind, signature = _describe_symbol(getattr(module, name))
+        value = getattr(module, name)
+        kind, signature = _describe_symbol(value)
         symbols[name] = {"kind": kind, "signature": signature}
-    cli_options: list[str] = []
-    cli_positionals: list[str] = []
-    try:
-        cli_module = importlib.import_module(f"{import_name}.cli")
-        parser = cli_module.build_parser() if hasattr(cli_module, "build_parser") else None
-        if parser is not None:
-            for action in parser._actions:
-                if action.option_strings:
-                    cli_options.extend(action.option_strings)
-                elif action.dest not in ("help",) and action.dest:
-                    cli_positionals.append(action.dest)
-    except Exception as exc:
-        symbols["__cli_error__"] = {"kind": "error", "signature": repr(exc)}
+    lazy = getattr(module, "_LAZY", {})
     return {
         "module": import_name,
         "symbols": symbols,
-        "cli": {"options": sorted(set(cli_options)), "positionals": sorted(set(cli_positionals))},
+        "all": public,
+        "lazy": dict(lazy) if isinstance(lazy, dict) else {},
     }
 
 
@@ -817,16 +1036,17 @@ def _render_checklist(contract: dict[str, Any]) -> str:
         "Generated by `.github/misc/gates.py api --emit-checklist`; do not edit by hand.",
         "",
     ]
-    lines += ["## Symbols", "", "| symbol | kind | signature | why |", "|---|---|---|---|"]
+    lines += [
+        "## Symbols",
+        "",
+        "| symbol | kind | signature | provider | lazy | why |",
+        "|---|---|---|---|---|---|",
+    ]
     for name, entry in sorted(contract.get("symbols", {}).items()):
         lines.append(
-            f"| `{name}` | {entry.get('kind', '')} | `{entry.get('signature') or ''}` | {entry.get('why', '')} |"
+            f"| `{name}` | {entry.get('kind', '')} | `{entry.get('signature') or ''}` | "
+            f"`{entry.get('provider', '')}` | `{entry.get('lazy', '')}` | {entry.get('why', '')} |"
         )
-    cli = contract.get("cli", {})
-    lines += ["", "## CLI", "", f"- command: `{cli.get('command', '')}`"]
-    lines.append("- options: " + ", ".join(f"`{item}`" for item in cli.get("options", [])))
-    lines.append("- positionals: " + ", ".join(f"`{item}`" for item in cli.get("positionals", [])))
-    lines.append(f"- why: {cli.get('why', '')}")
     lines.append("")
     return "\n".join(lines)
 
@@ -845,35 +1065,79 @@ def _api_problems(root: Path, emit: bool = False) -> list[str]:
         return [f"cannot read {_rel(path, root)}: {exc}"]
     problems: list[str] = []
     recorded = contract.get("symbols") or {}
-    cli = contract.get("cli") or {}
-    if not isinstance(recorded, dict) or not isinstance(cli, dict):
-        return ["contract must contain 'symbols' and 'cli' mappings"]
-    for name, entry in recorded.items():
-        if not isinstance(entry, dict) or not str(entry.get("why", "")).strip():
-            problems.append(f"contract symbol '{name}' needs a non-empty why")
-    if not str(cli.get("why", "")).strip():
-        problems.append("contract cli needs a non-empty why")
-    actual = _inspect_public_api(root, config["import_name"])
+    if not isinstance(recorded, dict):
+        return ["contract must contain a 'symbols' mapping"]
+    import_name = config["import_name"]
+    actual = _inspect_public_api(root, import_name)
     actual_symbols = actual["symbols"]
-    if "__cli_error__" in actual_symbols:
-        problems.append(f"cannot introspect CLI: {actual_symbols['__cli_error__']['signature']}")
-        actual_symbols.pop("__cli_error__")
+    actual_lazy = actual["lazy"]
+    for name, entry in recorded.items():
+        if not isinstance(entry, dict):
+            problems.append(f"contract symbol '{name}' must be an object")
+            continue
+        if not str(entry.get("why", "")).strip():
+            problems.append(f"contract symbol '{name}' needs a non-empty why")
+        provider = entry.get("provider")
+        if not isinstance(provider, str) or ":" not in provider:
+            problems.append(f"contract symbol '{name}' needs provider 'module:attr'")
+        else:
+            provider_module, provider_attr = provider.split(":", 1)
+            if not provider_module or not provider_attr:
+                problems.append(f"contract symbol '{name}' has invalid provider '{provider}'")
+            else:
+                try:
+                    module_obj = importlib.import_module(provider_module)
+                    provider_value = getattr(module_obj, provider_attr)
+                except Exception as exc:
+                    problems.append(f"contract symbol '{name}' provider '{provider}' cannot be resolved: {exc}")
+                else:
+                    if name in actual_symbols and actual_symbols[name]["kind"] != "missing":
+                        public_value = getattr(importlib.import_module(import_name), name)
+                        same = public_value is provider_value or (
+                            not callable(public_value) and public_value == provider_value
+                        )
+                        if not same:
+                            problems.append(
+                                f"contract symbol '{name}' provider '{provider}' does not match exported object"
+                            )
+        lazy = entry.get("lazy")
+        if not isinstance(lazy, bool):
+            problems.append(f"contract symbol '{name}' needs boolean lazy flag")
     for name in sorted(set(recorded) - set(actual_symbols)):
         problems.append(f"public symbol '{name}' is registered but no longer exported")
     for name in sorted(set(actual_symbols) - set(recorded)):
         problems.append(f"public symbol '{name}' is exported but not registered in public_api.json")
     for name in sorted(set(recorded) & set(actual_symbols)):
         expected = recorded[name]
+        if not isinstance(expected, dict):
+            continue
         got = actual_symbols[name]
         if expected.get("kind") != got["kind"]:
             problems.append(f"symbol '{name}' kind changed: {expected.get('kind')} -> {got['kind']}")
         if expected.get("signature") != got["signature"]:
             problems.append(f"symbol '{name}' signature changed: {expected.get('signature')!r} -> {got['signature']!r}")
-    for key in ("options", "positionals"):
-        expected_set = set(cli.get(key, []))
-        actual_set = set(actual["cli"][key])
-        if expected_set != actual_set:
-            problems.append(f"CLI {key} changed: {sorted(expected_set)} -> {sorted(actual_set)}")
+    lazy_symbols = {name for name, entry in recorded.items() if isinstance(entry, dict) and entry.get("lazy") is True}
+    for name in sorted(lazy_symbols):
+        relative = actual_lazy.get(name)
+        expected = recorded[name]
+        provider = str(expected.get("provider", ""))
+        if not isinstance(relative, (tuple, list)) or len(relative) != 2:
+            problems.append(f"lazy public symbol '{name}' is missing from __init__._LAZY")
+            continue
+        rel_module, attr = str(relative[0]), str(relative[1])
+        try:
+            resolved = importlib.util.resolve_name(rel_module, import_name)
+        except (ImportError, ValueError) as exc:
+            problems.append(f"lazy public symbol '{name}' has bad module reference '{rel_module}': {exc}")
+            continue
+        if f"{resolved}:{attr}" != provider:
+            problems.append(
+                f"lazy public symbol '{name}' provider mismatch: __init__._LAZY resolves to "
+                f"'{resolved}:{attr}', contract says '{provider}'"
+            )
+    extra_lazy = sorted(set(actual_lazy) - lazy_symbols)
+    for name in extra_lazy:
+        problems.append(f"__init__._LAZY contains '{name}' which is not a lazy contract symbol")
 
     checklist = path.parent / "CHECKLIST.md"
     rendered = _render_checklist(contract)
@@ -1007,14 +1271,19 @@ def _release_policy_problems(root: Path) -> list[str]:
                     )
             elif pattern is None:
                 problems.append(".releaserc.json commit-analyzer is missing parserOpts.headerPattern")
-    init_py = Path(root) / "src" / config["import_name"] / "__init__.py"
-    if init_py.is_file():
-        init_text = init_py.read_text(encoding="utf-8")
-        if "version(" not in init_text and "importlib.metadata" not in init_text:
-            problems.append("__version__ must be derived from installed package metadata, not hand-written")
-        project_version = str(config["project"]["version"])
-        if re.search(rf"""__version__\s*=\s*["']{re.escape(project_version)}["']""", init_text):
-            problems.append("package __version__ duplicates the literal [project].version")
+    package_root = Path(root) / "src" / config["import_name"]
+    version_sources: list[tuple[Path, str]] = []
+    if package_root.is_dir():
+        for path in sorted(package_root.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            version_sources.append((path, path.read_text(encoding="utf-8", errors="replace")))
+    if not any("importlib.metadata" in text or "version(" in text for _, text in version_sources):
+        problems.append("__version__ must be derived from installed package metadata, not hand-written")
+    project_version = str(config["project"]["version"])
+    for path, text in version_sources:
+        if re.search(rf"""__version__\s*=\s*["']{re.escape(project_version)}["']""", text):
+            problems.append(f"package __version__ in {_rel(path, root)} duplicates the literal [project].version")
     if release_wf.is_file():
         text = release_wf.read_text(encoding="utf-8")
         for needle in ("semantic-release", "release_check.py", "pypi-publish"):
@@ -1031,6 +1300,359 @@ def cmd_release_policy(args: argparse.Namespace) -> int:
         print(f"[gates] release-policy: FAIL ({len(problems)} problem(s))")
         return 1
     print("[gates] release-policy: OK")
+    return 0
+
+
+def _is_type_checking_test(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Name) and node.id == "TYPE_CHECKING") or (
+        isinstance(node, ast.Attribute)
+        and node.attr == "TYPE_CHECKING"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "typing"
+    )
+
+
+def _eager_import_problems(init_py: Path, import_name: str) -> list[str]:
+    try:
+        tree = ast.parse(init_py.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError) as exc:
+        return [f"imports: cannot parse {init_py.name}: {exc}"]
+    stdlib = set(getattr(sys, "stdlib_module_names", set())) | {"__future__"}
+    problems: list[str] = []
+
+    class Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.guard = 0
+
+        def _check(self, module: str, lineno: int) -> None:
+            if module == import_name or module.startswith(f"{import_name}."):
+                problems.append(f"imports: __init__.py:{lineno} eagerly imports project module '{module}'")
+                return
+            root = module.split(".", 1)[0]
+            if root not in stdlib:
+                problems.append(f"imports: __init__.py:{lineno} eagerly imports non-stdlib module '{module}'")
+
+        def visit_Import(self, node: ast.Import) -> None:
+            for alias in node.names:
+                self._check(alias.name, node.lineno)
+
+        def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+            if node.level:
+                target = f".{node.module or ''}"
+                problems.append(f"imports: __init__.py:{node.lineno} eagerly uses relative import '{target}'")
+            elif node.module:
+                self._check(node.module, node.lineno)
+
+        def visit_If(self, node: ast.If) -> None:
+            if _is_type_checking_test(node.test):
+                return
+            for child in [*node.body, *node.orelse]:
+                self.visit(child)
+
+        def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+            return
+
+        def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+            return
+
+        def visit_Lambda(self, node: ast.Lambda) -> None:
+            return
+
+        def visit_ClassDef(self, node: ast.ClassDef) -> None:
+            return
+
+    Visitor().visit(tree)
+
+    assigned: set[str] = set()
+    functions: set[str] = set()
+    lazy_assignment: ast.AST | None = None
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            for target in statement.targets:
+                if isinstance(target, ast.Name):
+                    assigned.add(target.id)
+                    if target.id == "_LAZY":
+                        lazy_assignment = statement.value
+        elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+            assigned.add(statement.target.id)
+            if statement.target.id == "_LAZY":
+                lazy_assignment = statement.value
+        elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            functions.add(statement.name)
+    if "__all__" not in assigned:
+        problems.append("imports: __init__.py must define __all__")
+    if "_LAZY" not in assigned:
+        problems.append("imports: __init__.py must define _LAZY")
+    for required_function in ("__getattr__", "__dir__"):
+        if required_function not in functions:
+            problems.append(f"imports: __init__.py must define {required_function}")
+    if lazy_assignment is not None:
+        try:
+            lazy_value = ast.literal_eval(lazy_assignment)
+        except (ValueError, SyntaxError):
+            problems.append("imports: __init__.py _LAZY must be a literal mapping")
+        else:
+            if not isinstance(lazy_value, dict) or not all(
+                isinstance(key, str)
+                and isinstance(value, (tuple, list))
+                and len(value) == 2
+                and all(isinstance(part, str) and part for part in value)
+                for key, value in lazy_value.items()
+            ):
+                problems.append("imports: __init__.py _LAZY must map names to (module, attr) string pairs")
+    return problems
+
+
+def _imports_problems(root: Path) -> list[str]:
+    try:
+        config = meta.load_config(root)
+    except meta.ConfigError as exc:
+        return [str(exc)]
+    import_name = str(config["import_name"])
+    src = Path(root) / "src"
+    package_dir = src / import_name
+    init_py = package_dir / "__init__.py"
+    if not init_py.is_file():
+        return [f"imports: src/{import_name}/__init__.py is missing"]
+    problems = _eager_import_problems(init_py, import_name)
+    forbidden = list(config["imports"]["forbidden"])
+    contract_path = Path(root) / ".github/misc/contracts/public_api.json"
+    contract_symbols: dict[str, Any] = {}
+    if contract_path.is_file():
+        try:
+            contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            problems.append(f"imports: cannot read contract: {exc}")
+        else:
+            raw_symbols = contract.get("symbols") if isinstance(contract, dict) else None
+            if isinstance(raw_symbols, dict):
+                contract_symbols = raw_symbols
+
+    script = (
+        "import importlib, json, sys\n"
+        f"sys.path.insert(0, {str(src)!r})\n"
+        f"pkg = importlib.import_module({import_name!r})\n"
+        f"loaded = sorted(n for n in sys.modules if n == {import_name!r} or n.startswith({import_name + '.'!r}))\n"
+        f"forbidden = {forbidden!r}\n"
+        "bad_forbidden = sorted(n for n in sys.modules if any(n == f or n.startswith(f + '.') for f in forbidden))\n"
+        "all_names = list(getattr(pkg, '__all__', []))\n"
+        "lazy = getattr(pkg, '_LAZY', {})\n"
+        "access_errors = []\n"
+        "for name in all_names:\n"
+        "    try:\n"
+        "        getattr(pkg, name)\n"
+        "    except Exception as exc:\n"
+        "        access_errors.append(f'{name}: {exc!r}')\n"
+        "try:\n"
+        "    getattr(pkg, '__definitely_missing_symbol__')\n"
+        "except AttributeError:\n"
+        "    unknown_raises = True\n"
+        "else:\n"
+        "    unknown_raises = False\n"
+        "print(json.dumps({\n"
+        "    'all': all_names,\n"
+        "    'lazy': {key: list(value) if isinstance(value, (list, tuple)) else value for key, value in lazy.items()}\n"
+        "        if isinstance(lazy, dict) else lazy,\n"
+        "    'dir': dir(pkg),\n"
+        "    'loaded': loaded,\n"
+        "    'bad_forbidden': bad_forbidden,\n"
+        "    'access_errors': access_errors,\n"
+        "    'unknown_raises': unknown_raises,\n"
+        "}))\n"
+    )
+    done = _run([sys.executable, "-c", script], capture=True)
+    if done.returncode != 0:
+        problems.append("imports: package import failed: " + (done.stdout + done.stderr).strip())
+        return problems
+    lines = [line for line in done.stdout.splitlines() if line.strip()]
+    try:
+        payload = json.loads(lines[-1]) if lines else {}
+    except ValueError as exc:
+        problems.append(f"imports: cannot parse import probe output: {exc}")
+        return problems
+    all_names = list(payload.get("all", []))
+    lazy_value = payload.get("lazy")
+    if not isinstance(lazy_value, dict):
+        problems.append("imports: __init__._LAZY is not a mapping")
+        lazy_value = {}
+    if set(lazy_value) != set(all_names):
+        problems.append(
+            "imports: __all__ and _LAZY must expose the same names "
+            f"(all={sorted(all_names)}, lazy={sorted(lazy_value)})"
+        )
+    submodules = [name for name in payload.get("loaded", []) if name != import_name]
+    if submodules:
+        problems.append(f"imports: importing {import_name} eagerly loaded submodules: {submodules}")
+    if payload.get("bad_forbidden"):
+        problems.append(f"imports: importing {import_name} loaded forbidden modules: {payload['bad_forbidden']}")
+    if payload.get("access_errors"):
+        problems.append(f"imports: lazy public symbol access failed: {payload['access_errors']}")
+    if payload.get("unknown_raises") is not True:
+        problems.append("imports: unknown attribute access must raise AttributeError")
+    if not set(all_names) <= set(payload.get("dir", [])):
+        problems.append("imports: __dir__ must include every __all__ symbol")
+    if contract_symbols:
+        expected_names = set(contract_symbols)
+        if set(all_names) != expected_names:
+            problems.append(
+                f"imports: __all__ does not match contract symbols (all={sorted(all_names)}, "
+                f"contract={sorted(expected_names)})"
+            )
+        for name, entry in contract_symbols.items():
+            if not isinstance(entry, dict) or entry.get("lazy") is not True:
+                continue
+            relative = lazy_value.get(name)
+            if not isinstance(relative, (list, tuple)) or len(relative) != 2:
+                problems.append(f"imports: contract lazy symbol '{name}' is missing from _LAZY")
+                continue
+            try:
+                resolved = importlib.util.resolve_name(str(relative[0]), import_name)
+            except (ImportError, ValueError) as exc:
+                problems.append(f"imports: _LAZY entry '{name}' has invalid module reference: {exc}")
+                continue
+            expected_provider = f"{resolved}:{relative[1]}"
+            if expected_provider != str(entry.get("provider", "")):
+                problems.append(
+                    f"imports: _LAZY entry '{name}' resolves to '{expected_provider}', "
+                    f"contract says '{entry.get('provider', '')}'"
+                )
+
+    budget_ms = float(config["imports"]["budget_ms"])
+    samples: list[float] = []
+    timing_code = (
+        f"import sys, time; sys.path.insert(0, {str(src)!r}); "
+        f"t = time.perf_counter(); import {import_name}; print((time.perf_counter() - t) * 1000.0)"
+    )
+    for _ in range(3):
+        timed = _run([sys.executable, "-c", timing_code], capture=True)
+        if timed.returncode != 0:
+            problems.append("imports: timing probe failed: " + (timed.stdout + timed.stderr).strip())
+            break
+        try:
+            samples.append(float(timed.stdout.strip().splitlines()[-1]))
+        except (ValueError, IndexError):
+            problems.append("imports: cannot parse timing probe output")
+            break
+    if len(samples) == 3:
+        median_ms = sorted(samples)[1]
+        if median_ms > budget_ms:
+            problems.append(
+                f"imports: import {import_name} median {median_ms:.2f} ms exceeds budget {budget_ms:.2f} ms"
+            )
+    return problems
+
+
+def cmd_imports(args: argparse.Namespace) -> int:
+    problems = _imports_problems(ROOT)
+    if problems:
+        for problem in problems:
+            print(f"[gates] {problem}", file=sys.stderr)
+        print(f"[gates] imports: FAIL ({len(problems)} problem(s))")
+        return 1
+    print("[gates] imports: OK")
+    return 0
+
+
+def _gui_contract_problems(root: Path, config: dict[str, Any] | None = None) -> list[str]:
+    if config is None:
+        try:
+            config = meta.load_config(root)
+        except meta.ConfigError as exc:
+            return [str(exc)]
+    import_name = str(config["import_name"])
+    package_dir = Path(root) / "src" / import_name
+    gui_dir = package_dir / "gui"
+    if not gui_dir.is_dir():
+        return []
+    problems: list[str] = []
+    if not (gui_dir / "__init__.py").is_file():
+        problems.append(f"gui-contract: src/{import_name}/gui/__init__.py is missing")
+    for sub in sorted(gui_dir.rglob("*")):
+        if sub.is_dir() and sub != gui_dir and any(sub.glob("*.py")) and not (sub / "__init__.py").is_file():
+            rel = sub.relative_to(package_dir).as_posix()
+            problems.append(f"gui-contract: src/{import_name}/{rel}/__init__.py is missing")
+    for name in ("desktop", "web"):
+        sub = gui_dir / name
+        if sub.is_dir():
+            if not (sub / "__init__.py").is_file():
+                problems.append(f"gui-contract: src/{import_name}/gui/{name}/__init__.py is missing")
+            if not (sub / "app.py").is_file():
+                problems.append(f"gui-contract: src/{import_name}/gui/{name}/app.py is missing")
+
+    def _package_parts(path: Path) -> list[str]:
+        rel = path.relative_to(package_dir)
+        parts = list(rel.with_suffix("").parts)
+        return [import_name, *parts[:-1]]
+
+    def _relative_target(node: ast.ImportFrom, package_parts: list[str]) -> str:
+        if node.level > len(package_parts):
+            return ""
+        base = package_parts[: len(package_parts) - (node.level - 1)]
+        target_parts = [*base, *(node.module.split(".") if node.module else [])]
+        return ".".join(target_parts)
+
+    for path in sorted(gui_dir.rglob("*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError) as exc:
+            problems.append(f"gui-contract: cannot parse {_rel(path, root)}: {exc}")
+            continue
+        package_parts = _package_parts(path)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    module = alias.name
+                    if module == import_name or module.startswith(f"{import_name}."):
+                        problems.append(
+                            f"gui-contract: {_rel(path, root)} must not import project package module '{module}'"
+                        )
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    target = _relative_target(node, package_parts)
+                    allowed = target == f"{import_name}.gui" or target.startswith(f"{import_name}.gui.")
+                    if not target or not allowed:
+                        problems.append(
+                            f"gui-contract: {_rel(path, root)} relative import escapes GUI package ('{target}')"
+                        )
+                elif node.module and (node.module == import_name or node.module.startswith(f"{import_name}.")):
+                    problems.append(
+                        f"gui-contract: {_rel(path, root)} must not import project package module '{node.module}'"
+                    )
+    for path in sorted(package_dir.rglob("*.py")):
+        if "__pycache__" in path.parts or "gui" in path.relative_to(package_dir).parts[:1]:
+            continue
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError):
+            continue
+        package_parts = _package_parts(path)
+        for node in ast.walk(tree):
+            modules: list[str] = []
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    target = _relative_target(node, package_parts)
+                    if target == import_name and any(alias.name == "gui" for alias in node.names):
+                        modules = [f"{import_name}.gui"]
+                    else:
+                        modules = [target]
+                elif node.module:
+                    modules = [node.module]
+            for module in modules:
+                if module == f"{import_name}.gui" or module.startswith(f"{import_name}.gui."):
+                    problems.append(f"gui-contract: {_rel(path, root)} (core) must not import GUI module '{module}'")
+    return problems
+
+
+def cmd_gui_contract(args: argparse.Namespace) -> int:
+    problems = _gui_contract_problems(ROOT)
+    if problems:
+        for problem in problems:
+            print(f"[gates] {problem}", file=sys.stderr)
+        print(f"[gates] gui-contract: FAIL ({len(problems)} problem(s))")
+        return 1
+    print("[gates] gui-contract: OK")
     return 0
 
 
@@ -1366,6 +1988,9 @@ def cmd_package(args: argparse.Namespace) -> int:
         return 1
     component = args.component
     if component == "cli":
+        print("[gates] package: 'cli' is deprecated; use 'headless'", file=sys.stderr)
+        component = "headless"
+    if component == "headless":
         existing_wheel = getattr(args, "wheel", None)
         if existing_wheel:
             wheel = Path(existing_wheel)
@@ -1384,7 +2009,8 @@ def cmd_package(args: argparse.Namespace) -> int:
             for problem in problems:
                 print(f"[gates] package: {problem}", file=sys.stderr)
             return 1
-        # Clean venv smoke: install with --no-deps and run module/CLI.
+        # Clean venv smoke: install with --no-deps and verify package import, lazy API,
+        # metadata-derived version and the PEP 561 marker.
         venv_dir = Path(tempfile.mkdtemp(prefix="pyseed-smoke-"))
         run = _run([sys.executable, "-m", "venv", str(venv_dir)], capture=True)
         if run.returncode != 0:
@@ -1401,12 +2027,35 @@ def cmd_package(args: argparse.Namespace) -> int:
             _print_result(install.stdout + install.stderr)
             print("[gates] package: FAIL -- clean venv install failed", file=sys.stderr)
             return 1
-        smoke = _run([str(python), "-m", config["import_name"], "--version"], capture=True)
+        import_name = config["import_name"]
+        expected_version = config["project"]["version"]
+        smoke_code = (
+            "import importlib, pathlib\n"
+            f"module = importlib.import_module({import_name!r})\n"
+            f"assert module.__version__ == {expected_version!r}, module.__version__\n"
+            "assert pathlib.Path(module.__file__).with_name('py.typed').is_file()\n"
+            "for name in getattr(module, '__all__', []):\n"
+            "    getattr(module, name)\n"
+            "try:\n"
+            "    getattr(module, '__definitely_missing__')\n"
+            "except AttributeError:\n"
+            "    pass\n"
+            "else:\n"
+            "    raise AssertionError('unknown public attribute must raise AttributeError')\n"
+        )
+        smoke = _run([str(python), "-c", smoke_code], capture=True)
         _print_result(smoke.stdout + smoke.stderr)
-        if smoke.returncode != 0 or config["project"]["version"] not in smoke.stdout:
-            print("[gates] package: FAIL -- CLI smoke failed in clean venv", file=sys.stderr)
+        if smoke.returncode != 0:
+            print("[gates] package: FAIL -- headless import smoke failed in clean venv", file=sys.stderr)
             return 1
-        print(f"[gates] package cli: OK ({wheel.name})")
+        terminal_main = ROOT / "src" / import_name / "__main__.py"
+        if terminal_main.is_file():
+            terminal = _run([str(python), "-m", import_name, "--version"], capture=True)
+            _print_result(terminal.stdout + terminal.stderr)
+            if terminal.returncode != 0 or expected_version not in terminal.stdout:
+                print("[gates] package: FAIL -- terminal smoke failed in clean venv", file=sys.stderr)
+                return 1
+        print(f"[gates] package headless: OK ({wheel.name})")
         return 0
     if component == "desktop":
         if not config["gui"]["desktop"]:
@@ -1443,6 +2092,8 @@ def _run_selftests() -> int:
         ("layout", _selftest_layout),
         ("neutral", _selftest_neutral),
         ("ci-policy", _selftest_ci_policy),
+        ("imports", _selftest_imports),
+        ("gui-contract", _selftest_gui_contract),
         ("docs-contract", _selftest_docs_contract),
         ("skills-contract", _selftest_skills_contract),
         ("release-policy", _selftest_release_policy),
@@ -1636,7 +2287,65 @@ def _selftest_layout() -> int:
         if not any("still references template identity" in item for item in problems):
             print(f"[selftest:layout] FAIL prefix-sharing leak not detected: {problems}", file=sys.stderr)
             return 1
-        print("[selftest:layout] OK (root/deviation/private-import/prefix-sharing fixtures behave)")
+
+        nested_root = root / "nested"
+        (nested_root / "src/demo_pkg/sub").mkdir(parents=True)
+        (nested_root / "src/demo_pkg/__init__.py").write_text("", encoding="utf-8")
+        (nested_root / "src/demo_pkg/py.typed").write_text("", encoding="utf-8")
+        (nested_root / "src/demo_pkg/sub/mod.py").write_text("", encoding="utf-8")
+        nested_files = {
+            "pyproject.toml",
+            "README.md",
+            "LICENSE",
+            "NOTICE",
+            "src/demo_pkg/__init__.py",
+            "src/demo_pkg/py.typed",
+            "src/demo_pkg/sub/mod.py",
+        }
+        nested_config = {
+            "import_name": "demo_pkg",
+            "is_template": True,
+            "foreign": {
+                "extensions": [
+                    {
+                        "module": "demo_pkg._native._native_c",
+                        "language": "c",
+                        "sources": ["src/demo_pkg/_native/c/api.c"],
+                        "headers": [],
+                        "stub": "src/demo_pkg/_native/_native_c.pyi",
+                    }
+                ]
+            },
+        }
+        problems = _layout_problems(nested_root, nested_config, files=nested_files)
+        if not any("src/demo_pkg/sub/ is missing __init__.py" in item for item in problems):
+            print(f"[selftest:layout] FAIL nested package missing __init__.py not caught: {problems}", file=sys.stderr)
+            return 1
+        (nested_root / "src/demo_pkg/sub/__init__.py").write_text("", encoding="utf-8")
+        (nested_root / "src/demo_pkg/_native/c").mkdir(parents=True)
+        (nested_root / "src/demo_pkg/_native/__init__.py").write_text("", encoding="utf-8")
+        (nested_root / "src/demo_pkg/_native/c/api.c").write_text("int x;\n", encoding="utf-8")
+        (nested_root / "src/demo_pkg/_native/_native_c.pyi").write_text("def add() -> int: ...\n", encoding="utf-8")
+        nested_files |= {
+            "src/demo_pkg/sub/__init__.py",
+            "src/demo_pkg/_native/__init__.py",
+            "src/demo_pkg/_native/c/api.c",
+            "src/demo_pkg/_native/_native_c.pyi",
+        }
+        problems = _layout_problems(nested_root, nested_config, files=nested_files)
+        if problems:
+            print(f"[selftest:layout] FAIL nested/native clean fixture: {problems}", file=sys.stderr)
+            return 1
+        (nested_root / "src/demo_pkg/_native/c/extra.py").write_text("", encoding="utf-8")
+        problems = _layout_problems(
+            nested_root,
+            nested_config,
+            files=nested_files | {"src/demo_pkg/_native/c/extra.py"},
+        )
+        if not any("src/demo_pkg/_native/c/ is missing __init__.py" in item for item in problems):
+            print(f"[selftest:layout] FAIL native Python file bypassed __init__ gate: {problems}", file=sys.stderr)
+            return 1
+        print("[selftest:layout] OK (root/deviation/private-import/prefix-sharing/nested/native fixtures behave)")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -1671,18 +2380,77 @@ def _selftest_ci_policy() -> int:
     try:
         wf = root / ".github/workflows"
         wf.mkdir(parents=True)
-        (wf / "w.yml").write_text("jobs:\n  a:\n    steps:\n      - uses: actions/checkout@v5\n", encoding="utf-8")
-        if _ci_policy_problems(root):
-            print("[selftest:ci-policy] FAIL clean workflow flagged", file=sys.stderr)
-            return 1
-        (wf / "w.yml").write_text(
-            "env:\n  ALL: ${{ toJSON(secrets) }}\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@main\n",
+        misc = root / ".github/misc"
+        misc.mkdir(parents=True)
+        expected_outputs = set(meta.WORKFLOW_TRIGGERS) | {"bootstrap"}
+        mapping = {
+            "tokens": {f":{line}:": line for line in meta.WORKFLOW_TRIGGERS},
+            "tooling_tokens": [":wrench:"],
+            "automation_scopes": {"chore": ["release"]},
+        }
+        (misc / "gitmoji.json").write_text(json.dumps(mapping), encoding="utf-8")
+        workflow_call_outputs = "\n".join(f"      {key}:\n        value: x" for key in sorted(expected_outputs))
+        job_outputs = "\n".join(f"      {key}: x" for key in sorted(expected_outputs))
+        condition = " &&\n".join(
+            [f"      needs.decisions.outputs.{line} == 'true'" for line in sorted(expected_outputs)]
+        )
+        (wf / "metadata-controller.yml").write_text(
+            "on:\n  workflow_call:\n    outputs:\n"
+            + workflow_call_outputs
+            + "\njobs:\n  decide:\n    runs-on: ubuntu-latest\n    outputs:\n"
+            + job_outputs
+            + "\n    steps:\n      - run: echo decide\n",
             encoding="utf-8",
         )
-        problems = "\n".join(_ci_policy_problems(root))
-        if "toJSON(secrets)" not in problems or "moving branch" not in problems:
-            print(f"[selftest:ci-policy] FAIL unsafe workflow not caught: {problems}", file=sys.stderr)
+        (wf / "template-bootstrap.yml").write_text(
+            "on:\n  workflow_call:\njobs:\n  bootstrap:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - run: echo bootstrap\n",
+            encoding="utf-8",
+        )
+        (wf / "worker.yml").write_text(
+            "on:\n  workflow_call:\njobs:\n  worker:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - run: echo worker\n",
+            encoding="utf-8",
+        )
+        (wf / "ci-orchestrator.yml").write_text(
+            "on:\n  push:\n  pull_request:\n  workflow_dispatch:\n"
+            "jobs:\n  decisions:\n    uses: ./.github/workflows/metadata-controller.yml\n"
+            "  bootstrap:\n    needs: decisions\n"
+            "    if: needs.decisions.outputs.bootstrap == 'true'\n"
+            "    uses: ./.github/workflows/template-bootstrap.yml\n"
+            "  worker:\n    needs: decisions\n    if: >-\n" + condition + "\n"
+            "    uses: ./.github/workflows/worker.yml\n"
+            "  dashboard:\n    needs: [decisions, bootstrap, worker]\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - env:\n"
+            "          RESULTS: decisions=${{ needs.decisions.result }}, "
+            "bootstrap=${{ needs.bootstrap.result }}, worker=${{ needs.worker.result }}\n"
+            "        run: echo dashboard\n",
+            encoding="utf-8",
+        )
+        clean_problems = _ci_policy_problems(root)
+        if clean_problems:
+            print(f"[selftest:ci-policy] FAIL clean wiring fixture flagged: {clean_problems}", file=sys.stderr)
             return 1
+        (wf / "orphan.yml").write_text(
+            "on:\n  workflow_call:\njobs:\n  orphan:\n    runs-on: ubuntu-latest\n"
+            "    steps:\n      - run: echo orphan\n",
+            encoding="utf-8",
+        )
+        orphan_problems = "\n".join(_ci_policy_problems(root))
+        if "not called by ci-orchestrator.yml" not in orphan_problems:
+            print(f"[selftest:ci-policy] FAIL orphan workflow not caught: {orphan_problems}", file=sys.stderr)
+            return 1
+        (wf / "orphan.yml").unlink()
+        (wf / "unsafe.yml").write_text(
+            "on:\n  workflow_call:\nenv:\n  ALL: ${{ toJSON(secrets) }}\njobs:\n  a:\n"
+            "    steps:\n      - uses: actions/checkout@main\n",
+            encoding="utf-8",
+        )
+        unsafe_problems = "\n".join(_ci_policy_problems(root))
+        if "toJSON(secrets)" not in unsafe_problems or "moving branch" not in unsafe_problems:
+            print(f"[selftest:ci-policy] FAIL unsafe workflow not caught: {unsafe_problems}", file=sys.stderr)
+            return 1
+        (wf / "unsafe.yml").unlink()
         empty = Path(tempfile.mkdtemp(prefix="ci-policy-empty-"))
         try:
             if _ci_policy_problems(empty) == []:
@@ -1693,7 +2461,123 @@ def _selftest_ci_policy() -> int:
                 return 1
         finally:
             shutil.rmtree(empty, ignore_errors=True)
-        print("[selftest:ci-policy] OK (clean/unsafe/empty fixtures behave)")
+        print("[selftest:ci-policy] OK (clean/unsafe/orphan/empty fixtures behave)")
+        return 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _selftest_imports() -> int:
+    root = Path(tempfile.mkdtemp(prefix="imports-selftest-"))
+    try:
+        (root / "src/demo/_private").mkdir(parents=True)
+        (root / ".github/misc/contracts").mkdir(parents=True)
+        (root / "LICENSE").write_text("x", encoding="utf-8")
+        (root / "NOTICE").write_text("x", encoding="utf-8")
+        (root / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nversion = "1.0.0"\nlicense = "Apache-2.0"\n'
+            'license-files = ["LICENSE", "NOTICE"]\n'
+            '[tool.pyseed]\nschema = 1\nscaffold = "1.0.0"\n'
+            "[tool.pyseed.coverage]\nall = 90\n"
+            "[tool.pyseed.gui]\ndesktop = false\nweb = false\n"
+            '[tool.pyseed.imports]\nbudget_ms = 100.0\nforbidden = ["PySide6"]\n',
+            encoding="utf-8",
+        )
+        umbrella = (
+            '"""Demo."""\n\nfrom __future__ import annotations\n\n'
+            "from importlib import import_module\nfrom typing import TYPE_CHECKING, Any\n\n"
+            "if TYPE_CHECKING:\n    from ._private.core import greet as greet\n\n"
+            '__all__ = ["greet"]\n\n'
+            '_LAZY: dict[str, tuple[str, str]] = {"greet": ("._private.core", "greet")}\n\n'
+            "def __getattr__(name: str) -> Any:\n"
+            "    try:\n"
+            "        module_name, attr = _LAZY[name]\n"
+            "    except KeyError:\n"
+            "        raise AttributeError(name) from None\n"
+            "    value = getattr(import_module(module_name, __name__), attr)\n"
+            "    globals()[name] = value\n"
+            "    return value\n\n"
+            "def __dir__() -> list[str]:\n"
+            "    return sorted({*globals(), *__all__})\n"
+        )
+        init = root / "src/demo/__init__.py"
+        init.write_text(umbrella, encoding="utf-8")
+        (root / "src/demo/_private/__init__.py").write_text("", encoding="utf-8")
+        (root / "src/demo/_private/core.py").write_text(
+            'def greet(name: str = "world") -> str:\n    return f"Hello, {name}!"\n',
+            encoding="utf-8",
+        )
+        (root / ".github/misc/contracts/public_api.json").write_text(
+            json.dumps(
+                {
+                    "module": "demo",
+                    "symbols": {
+                        "greet": {
+                            "kind": "function",
+                            "signature": "(name: str = 'world') -> str",
+                            "provider": "demo._private.core:greet",
+                            "lazy": True,
+                            "why": "fixture",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        problems = _imports_problems(root)
+        if problems:
+            print(f"[selftest:imports] FAIL clean fixture: {problems}", file=sys.stderr)
+            return 1
+        init.write_text('"""Demo."""\nfrom ._private.core import greet\n', encoding="utf-8")
+        problems = _imports_problems(root)
+        if not any("eagerly" in item for item in problems):
+            print(f"[selftest:imports] FAIL eager import not detected: {problems}", file=sys.stderr)
+            return 1
+        init.write_text(umbrella, encoding="utf-8")
+        pyproject = root / "pyproject.toml"
+        pyproject.write_text(
+            pyproject.read_text(encoding="utf-8").replace("budget_ms = 100.0", "budget_ms = 0.0"),
+            encoding="utf-8",
+        )
+        problems = _imports_problems(root)
+        if not any("budget" in item for item in problems):
+            print(f"[selftest:imports] FAIL budget violation not detected: {problems}", file=sys.stderr)
+            return 1
+        print("[selftest:imports] OK (clean/eager/budget fixtures behave)")
+        return 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+def _selftest_gui_contract() -> int:
+    root = Path(tempfile.mkdtemp(prefix="gui-contract-selftest-"))
+    try:
+        (root / "src/demo/gui/desktop").mkdir(parents=True)
+        (root / "src/demo/gui/__init__.py").write_text("", encoding="utf-8")
+        (root / "src/demo/gui/desktop/__init__.py").write_text("", encoding="utf-8")
+        app = root / "src/demo/gui/desktop/app.py"
+        app.write_text("from demo._private import core\n", encoding="utf-8")
+        config = {"import_name": "demo", "gui": {"desktop": True, "web": False}}
+        problems = _gui_contract_problems(root, config)
+        if not any("must not import project package" in item for item in problems):
+            print(f"[selftest:gui-contract] FAIL GUI coupling not detected: {problems}", file=sys.stderr)
+            return 1
+        app.write_text("from PySide6 import QtWidgets\n", encoding="utf-8")
+        if _gui_contract_problems(root, config):
+            print("[selftest:gui-contract] FAIL standalone GUI flagged", file=sys.stderr)
+            return 1
+        (root / "src/demo/core.py").write_text("from demo.gui.desktop import app\n", encoding="utf-8")
+        problems = _gui_contract_problems(root, config)
+        if not any("must not import GUI module" in item for item in problems):
+            print(f"[selftest:gui-contract] FAIL core->GUI coupling not detected: {problems}", file=sys.stderr)
+            return 1
+        (root / "src/demo/core.py").unlink()
+        (root / "src/demo/gui/desktop/__init__.py").unlink()
+        problems = _gui_contract_problems(root, config)
+        if not any("__init__.py is missing" in item for item in problems):
+            print(f"[selftest:gui-contract] FAIL missing GUI init not detected: {problems}", file=sys.stderr)
+            return 1
+        print("[selftest:gui-contract] OK (GUI coupling/core coupling/missing init fixtures behave)")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -1705,7 +2589,29 @@ def _selftest_docs_contract() -> int:
         if not any("docs/build.py" in p for p in _docs_contract_problems(root)):
             print("[selftest:docs-contract] FAIL missing docs/build.py not detected", file=sys.stderr)
             return 1
-        print("[selftest:docs-contract] OK (missing contract fixture fails)")
+        (root / "docs/sphinx/source/_static").mkdir(parents=True)
+        (root / "docs/images").mkdir(parents=True)
+        (root / "docs/images/ALL_title_card.png").write_bytes(b"png")
+        (root / "docs/build.py").write_text(
+            "_validate_doc_sources = True\n_copy_images = True\ndocs/sphinx/build/html OUT_logo.svg ALL_logo.jpg\n",
+            encoding="utf-8",
+        )
+        (root / "docs/sphinx/source/conf.py").write_text(
+            "html_show_sourcelink = False\n"
+            "html_copy_source = False\n"
+            "html_logo = '../images/OUT_logo.svg'\n"
+            "html_favicon = '../images/ALL_logo.jpg'\n"
+            "html_static_path = ['_static']\n"
+            "html_css_files = ['custom.css']\n",
+            encoding="utf-8",
+        )
+        (root / "docs/sphinx/source/index.rst").write_text("Index\n=====\n", encoding="utf-8")
+        (root / "docs/sphinx/source/_static/custom.css").write_text("body {}\n", encoding="utf-8")
+        problems = _docs_contract_problems(root)
+        if not any("docs/images/OUT_logo.svg is missing" in p for p in problems):
+            print(f"[selftest:docs-contract] FAIL missing logo not detected: {problems}", file=sys.stderr)
+            return 1
+        print("[selftest:docs-contract] OK (missing build and missing logo fixtures fail)")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -1719,6 +2625,8 @@ def cmd_all(args: argparse.Namespace) -> int:
         ("layout", cmd_layout),
         ("neutral", cmd_neutral),
         ("ci-policy", cmd_ci_policy),
+        ("imports", cmd_imports),
+        ("gui-contract", cmd_gui_contract),
         ("docs-contract", cmd_docs_contract),
         ("skills-contract", cmd_skills_contract),
         ("release-policy", cmd_release_policy),
@@ -1751,6 +2659,8 @@ def cmd_selfcheck(args: argparse.Namespace) -> int:
         ("layout", cmd_layout),
         ("neutral", cmd_neutral),
         ("ci-policy", cmd_ci_policy),
+        ("imports", cmd_imports),
+        ("gui-contract", cmd_gui_contract),
         ("docs-contract", cmd_docs_contract),
         ("skills-contract", cmd_skills_contract),
         ("release-policy", cmd_release_policy),
@@ -1804,6 +2714,10 @@ def build_parser() -> argparse.ArgumentParser:
     add("layout", cmd_layout, "root layout + src template constraints").add_argument("--selftest", action="store_true")
     add("neutral", cmd_neutral, "template identity leak check").add_argument("--selftest", action="store_true")
     add("ci-policy", cmd_ci_policy, "workflow policy gate (Y1-Y5)").add_argument("--selftest", action="store_true")
+    add("imports", cmd_imports, "lazy umbrella import contract + budget gate").add_argument(
+        "--selftest", action="store_true"
+    )
+    add("gui-contract", cmd_gui_contract, "GUI/core independence gate").add_argument("--selftest", action="store_true")
     add("docs-contract", cmd_docs_contract, "docs/Gallery contract gate").add_argument(
         "--selftest", action="store_true"
     )
@@ -1821,8 +2735,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p = add("scaffold", cmd_scaffold, "scaffold pin/fork/patch gate")
     p.add_argument("--selftest", action="store_true")
-    p = add("package", cmd_package, "package cli/desktop/web legs")
-    p.add_argument("component", choices=("cli", "desktop", "web"))
+    p = add("package", cmd_package, "package headless/desktop/web legs (cli is a deprecated alias)")
+    p.add_argument("component", choices=("headless", "cli", "desktop", "web"))
     p.add_argument("--platform", default="linux", choices=("linux", "windows", "macos"))
     p.add_argument("--engine", default="docker", choices=("docker", "podman"))
     p.add_argument("--wheel", help="validate an existing wheel instead of building one")

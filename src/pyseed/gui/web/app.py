@@ -1,4 +1,4 @@
-"""Minimal Streamlit web app (enabled by gui.web; served through a container)."""
+"""Minimal independent Streamlit page skeleton (enabled by gui.web)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,7 @@ def main() -> None:
 
     st.set_page_config(page_title="Project web", layout="wide")
     st.title("Project web interface")
-    value = st.slider("Sample value", min_value=0, max_value=10, value=3)
-    st.write(f"Sample value squared: {value * value}")
+    st.empty()
 
 
 if __name__ == "__main__":

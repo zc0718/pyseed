@@ -8,18 +8,21 @@ license: Apache-2.0
 
 # N6 · het-init — Template init（模板初始化）
 
-- On a template-created repository the first push runs `template-bootstrap.yml`, which
-  reads `repository.name` from `$GITHUB_EVENT_PATH` and invokes `.github/misc/init.py`.
-  No extra API call or secret is used. The workflow materialises `.agents/skills` with
-  `skillkit sync --view-mode copy` and commits both changes as
-  `chore(:wrench:): initialize project identity`.
-- `.github/misc/init.py` renames `src/<pkg>`, rewrites `pyproject.toml` (name, scripts,
-  URLs, capability paths, `is_template=false`), README, docs and tests, but never edits
-  template-surface files or `LICENSE`/`NOTICE`. It is idempotent and no-ops on the
-  upstream template repository.
+- `ci-orchestrator.yml` is the only event entry. Its `decisions` job (`triggers.py`)
+  computes the `bootstrap` decision (template initial push or explicit dispatch
+  override), and the reusable `template-bootstrap.yml` is called as a job of the same
+  orchestrator run. Normal jobs skip while bootstrap runs; bootstrap reads
+  `repository.name` from `$GITHUB_EVENT_PATH`, invokes `.github/misc/init.py`, materialises
+  `.agents/skills` with `skillkit sync --view-mode copy` and commits
+  `chore(:wrench:): initialize project identity`. No standalone push/dispatch workflow
+  exists for bootstrap.
+- `.github/misc/init.py` renames `src/<pkg>`, rewrites `pyproject.toml` (name, URLs,
+  capability paths, `is_template=false`), README, docs, tests and public API contract
+  providers, but never edits template-surface files or `LICENSE`/`NOTICE`. It is
+  idempotent and no-ops on the upstream template repository.
 - Invalid names (numeric start, keyword, reserved template identity) are never silently
-  mangled: the script prints a notice and the exact manual command. Use
+  mangled: the script prints a notice and the exact manual command. Use the orchestrator
   `workflow_dispatch` inputs `package_name`/`import_name` or locally:
   `python .github/misc/init.py --name demo-pkg --import-name demo_pkg`.
-- After initialisation validate with `gates.py metadata`, `layout`, `neutral`,
-  `scaffold`, `selfcheck`, then build/test the renamed wheel.
+- After initialisation validate with `gates.py metadata`, `layout`, `neutral`, `imports`,
+  `gui-contract`, `scaffold`, `selfcheck`, then build/test the renamed wheel.

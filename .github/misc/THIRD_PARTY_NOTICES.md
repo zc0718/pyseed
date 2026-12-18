@@ -23,4 +23,5 @@ here instead.
 
 The source project's `LICENSE` (Apache-2.0) and `NOTICE` (including the documentation
 CC BY-NC 4.0 clause) govern the template itself. Optional dependencies are not bundled in
-the CLI wheel unless explicitly enabled through `pyproject.toml`.
+the headless wheel unless explicitly enabled through `pyproject.toml`; desktop/web extras
+are installed only by GUI packaging jobs.

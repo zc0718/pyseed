@@ -38,6 +38,7 @@ junit*.xml
 # Documentation builds
 docs/_build/
 docs/sphinx/build/
+docs/sphinx/images/
 
 # Node tooling (semantic-release / commitlint under .github/misc)
 .github/misc/node_modules/

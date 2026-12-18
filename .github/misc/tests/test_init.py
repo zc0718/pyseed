@@ -94,23 +94,37 @@ def test_rename_demo_pkg_preserves_template_surface_and_license(tmp_path: Path) 
     assert project["name"] == "demo-pkg"
     assert seed["import_name"] == "demo_pkg"
     assert seed["is_template"] is False
-    assert seed["scaffold"] == "0.1.0"
+    assert seed["scaffold"] == "0.2.0"
     assert seed["template_repository"].endswith("/pyseed")
-    assert project["scripts"]["demo-pkg"] == "demo_pkg.cli:main"
+    assert "scripts" not in project
     assert all("demo-pkg" in url for key, url in project["urls"].items() if key != "Changelog")
     readme = (repo / "README.md").read_text(encoding="utf-8")
     assert "demo-pkg" in readme
     assert "[tool.pyseed]" in readme
     assert "from demo_pkg import greet" in readme
-    assert "pyseed" not in (repo / "tests/integration/test_cli.py").read_text(encoding="utf-8")
+    assert not (repo / "src/demo_pkg/cli.py").exists()
+    assert not (repo / "src/demo_pkg/__main__.py").exists()
     contract = json.loads((repo / ".github/misc/contracts/public_api.json").read_text(encoding="utf-8"))
     assert contract["module"] == "demo_pkg"
-    assert contract["cli"]["command"] == "demo-pkg"
+    assert contract["symbols"]["greet"]["provider"] == "demo_pkg._private.core:greet"
+    assert contract["symbols"]["__version__"]["provider"] == "demo_pkg._private.version:__version__"
+    assert "cli" not in contract
     checklist = (repo / ".github/misc/contracts/CHECKLIST.md").read_text(encoding="utf-8")
-    assert "demo-pkg" in checklist
+    assert "demo_pkg._private.core:greet" in checklist
+    assert "## CLI" not in checklist
 
     gates = [sys.executable, str(repo / ".github/misc/gates.py")]
-    for gate in ("metadata", "config", "layout", "neutral", "api", "docs-contract", "release-policy"):
+    for gate in (
+        "metadata",
+        "config",
+        "layout",
+        "neutral",
+        "imports",
+        "gui-contract",
+        "api",
+        "docs-contract",
+        "release-policy",
+    ):
         done = subprocess.run(
             [*gates, gate],
             cwd=str(repo),
@@ -124,7 +138,7 @@ def test_rename_demo_pkg_preserves_template_surface_and_license(tmp_path: Path) 
 
     env = dict(os.environ, PYTHONPATH=str(repo / "src"))
     tests = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/unit", "tests/integration", "-q"],
+        [sys.executable, "-m", "pytest", "tests/unit", "-q"],
         cwd=str(repo),
         env=env,
         capture_output=True,
@@ -303,7 +317,10 @@ def test_prefix_sharing_repository_name_rewrites_cleanly(tmp_path: Path) -> None
     assert "src/pyseed_demo_demo" not in readme
     assert pyproject["project"]["urls"]["Homepage"] == "https://github.com/owner/pyseed-demo"
     assert pyproject["project"]["urls"]["Issues"] == "https://github.com/owner/pyseed-demo/issues"
-    assert pyproject["project"]["scripts"] == {"pyseed-demo": "pyseed_demo.cli:main"}
+    assert "scripts" not in pyproject["project"]
+    contract = json.loads((repo / ".github/misc/contracts/public_api.json").read_text(encoding="utf-8"))
+    assert contract["module"] == "pyseed_demo"
+    assert contract["symbols"]["greet"]["provider"] == "pyseed_demo._private.core:greet"
     assert "pyseed-demo-demo" not in (repo / "pyproject.toml").read_text(encoding="utf-8")
 
 

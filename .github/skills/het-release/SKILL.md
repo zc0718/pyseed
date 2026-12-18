@@ -15,8 +15,11 @@ license: Apache-2.0
    project-gates). The semantic-release config lives under `.github/misc/`.
 3. Bump rules: `feat` minor, `fix`/`perf` patch, breaking `!` major. Release commits use
    `chore(release): X.Y.Z [skip ci]`.
-4. Only the CLI wheel (and an sdist only when Cython source protection is disabled or
+4. Only the headless wheel (and an sdist only when Cython source protection is disabled or
    explicitly permitted with a warning) goes to PyPI via Trusted Publishing (OIDC).
-   Desktop and web artifacts stay local/offline.
+   Desktop and web artifacts are separate `:art:` GUI packaging outputs, not release
+   blockers.
 5. Validate release metadata with `.github/misc/gates.py release-policy` and
-   `gates.py selfcheck`; never push tags manually to bypass semantic-release.
+   `gates.py selfcheck`; never push tags manually to bypass semantic-release. The
+   version is read lazily from `_private/version.py` via installed metadata and must not
+   duplicate `[project].version` in a literal.

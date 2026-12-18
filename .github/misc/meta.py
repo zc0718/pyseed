@@ -3,7 +3,7 @@
 
 This module is the sole reader of ``[tool.pyseed]`` and ``[project]`` for build
 tooling, gates and CI scripts.  All errors are fail-loud: an invalid or missing
-field raises :class:`ConfigError` and the CLI exits with status 2.
+field raises :class:`ConfigError` and the command exits with status 2.
 """
 
 from __future__ import annotations
@@ -26,7 +26,9 @@ ROOT = Path(__file__).resolve().parents[2]
 LANGUAGES = ("c", "cpp", "cython", "fortran")
 INTEROP_LANGUAGES = ("csharp", "java", "lua", "ruby", "go")
 PLATFORMS = ("linux", "windows", "macos")
-WORKFLOW_TRIGGERS = ("build", "tests", "docs", "security_scan", "release")
+WORKFLOW_TRIGGERS = ("build", "tests", "docs", "security_scan", "release", "gui_package")
+IMPORTS_DEFAULT_BUDGET_MS = 100.0
+IMPORTS_DEFAULT_FORBIDDEN = ("PySide6", "pyqtgraph", "streamlit")
 FORBIDDEN_GUI_PACKAGES = ("PyQt5", "PyQt6", "wxPython", "Kivy")
 
 
@@ -317,6 +319,13 @@ def validate_config(pyproject: dict[str, Any], root: Path = ROOT) -> dict[str, A
             stub = ""
         else:
             _validate_src_path(stub, f"{label}.stub", root, messages, suffixes=(".pyi",))
+            if module.startswith(f"{import_name}."):
+                expected_stub = f"src/{module.replace('.', '/')}.pyi"
+                if stub and stub != expected_stub:
+                    _err(
+                        messages,
+                        f"{label}.stub: must be '{expected_stub}' to match module '{module}'",
+                    )
         extensions.append(
             {
                 "module": module,
@@ -445,6 +454,31 @@ def validate_config(pyproject: dict[str, Any], root: Path = ROOT) -> dict[str, A
         )
         platforms = list(PLATFORMS)
 
+    # import/umbrella budget
+    imports_tbl = seed.get("imports", {})
+    if not isinstance(imports_tbl, dict):
+        _err(messages, "tool.pyseed.imports: expected a table")
+        imports_tbl = {}
+    budget_raw = imports_tbl.get("budget_ms", IMPORTS_DEFAULT_BUDGET_MS)
+    if not isinstance(budget_raw, (int, float)) or isinstance(budget_raw, bool) or float(budget_raw) < 0:
+        _err(messages, "tool.pyseed.imports.budget_ms: expected a non-negative number")
+        budget_ms = IMPORTS_DEFAULT_BUDGET_MS
+    else:
+        budget_ms = float(budget_raw)
+    forbidden_raw = imports_tbl.get("forbidden", list(IMPORTS_DEFAULT_FORBIDDEN))
+    forbidden: list[str] = []
+    if not isinstance(forbidden_raw, list):
+        _err(messages, "tool.pyseed.imports.forbidden: expected a list of module names")
+    else:
+        for item in forbidden_raw:
+            if not isinstance(item, str) or not item.strip():
+                _err(messages, "tool.pyseed.imports.forbidden: entries must be non-empty strings")
+                continue
+            forbidden.append(item.strip())
+    for key in imports_tbl:
+        if key not in {"budget_ms", "forbidden"}:
+            _err(messages, f"tool.pyseed.imports.{key}: unknown key")
+
     # workflow triggers
     triggers_tbl = _require_table(seed, "workflow_triggers", messages)
     triggers: dict[str, bool] = {}
@@ -491,6 +525,7 @@ def validate_config(pyproject: dict[str, Any], root: Path = ROOT) -> dict[str, A
         "scaffold": scaffold,
         "template_repository": template_repository,
         "coverage": {"all": float(floor), "core_scopes": core_scopes},
+        "imports": {"budget_ms": budget_ms, "forbidden": forbidden},
         "cython": {"scope": cython_scope, "allow_sdist": cython_allow_sdist},
         "foreign": {"extensions": extensions},
         "interop": {
