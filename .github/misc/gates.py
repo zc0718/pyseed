@@ -458,8 +458,11 @@ def _layout_identity_tokens(root: Path, config: dict[str, Any]) -> set[str]:
 
 def _scrub_layout_identity(text: str, tokens: set[str]) -> str:
     for token in sorted(tokens, key=len, reverse=True):
+        # A current identity may legitimately prefix derived console-script names
+        # (for example <dist>-desktop / <dist>-web); a trailing hyphen is not a
+        # boundary that turns the current identity into a template leak.
         text = re.sub(
-            rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])",
+            rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_])",
             "",
             text,
             flags=re.IGNORECASE,
@@ -1823,6 +1826,70 @@ def _pyinstaller_bundle(config: dict[str, Any], source: Path, app_name: str) -> 
     return dist_dir / app_name, build_dir
 
 
+def _windows_wxs_document(bundle: Path, app_name: str, version: str) -> str:
+    """Render a WiX v3 source tree installing every bundled file under Program Files."""
+    main_exe = bundle / f"{app_name}.exe"
+    if not main_exe.is_file():
+        raise SetupError(f"PyInstaller bundle is missing {main_exe.name}")
+    component_refs = ['      <ComponentRef Id="MainExecutable" />']
+    directory_ids: dict[Path, str] = {}
+    directories = sorted(path for path in bundle.rglob("*") if path.is_dir())
+    for index, directory in enumerate(directories, start=1):
+        directory_ids[directory] = f"Dir{index}"
+    file_index = 0
+
+    def component(path: Path, indent: str) -> str:
+        nonlocal file_index
+        file_index += 1
+        component_id = f"Comp{file_index}"
+        file_id = f"File{file_index}"
+        component_refs.append(f'      <ComponentRef Id="{component_id}" />')
+        source = html.escape(str(path), quote=True)
+        return (
+            f'{indent}<Component Id="{component_id}" Guid="*" DiskId="1">\n'
+            f'{indent}  <File Id="{file_id}" Source="{source}" KeyPath="yes" />\n'
+            f"{indent}</Component>"
+        )
+
+    def render(directory: Path, indent: str) -> list[str]:
+        lines: list[str] = []
+        for entry in sorted(directory.iterdir(), key=lambda item: item.name):
+            if entry.is_file():
+                if entry == main_exe:
+                    continue
+                lines.append(component(entry, indent))
+            elif entry.is_dir():
+                name = html.escape(entry.name, quote=True)
+                lines.append(f'{indent}<Directory Id="{directory_ids[entry]}" Name="{name}">')
+                lines.extend(render(entry, indent + "  "))
+                lines.append(f"{indent}</Directory>")
+        return lines
+
+    install_lines = [
+        f'        <Directory Id="INSTALLDIR" Name="{html.escape(app_name, quote=True)}">',
+        '          <Component Id="MainExecutable" Guid="*" DiskId="1">',
+        f'            <File Id="MainExe" Source="{html.escape(str(main_exe), quote=True)}" KeyPath="yes" />',
+        "          </Component>",
+    ]
+    install_lines.extend(render(bundle, "          "))
+    install_lines.append("        </Directory>")
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">\n'
+        f'  <Product Id="*" Name="{html.escape(app_name, quote=True)}" Language="1033" '
+        f'Version="{html.escape(version, quote=True)}" Manufacturer="Project maintainers" '
+        'UpgradeCode="00000000-0000-0000-0000-000000000000">\n'
+        '    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />\n'
+        '    <MediaTemplate EmbedCab="yes" />\n'
+        '    <Directory Id="TARGETDIR" Name="SourceDir">\n'
+        '      <Directory Id="ProgramFiles64Folder">\n' + "\n".join(install_lines) + "\n      </Directory>\n"
+        "    </Directory>\n"
+        '    <Feature Id="MainFeature" Title="Main" Level="1">\n' + "\n".join(component_refs) + "\n    </Feature>\n"
+        "  </Product>\n"
+        "</Wix>\n"
+    )
+
+
 def _package_desktop(config: dict[str, Any], platform: str) -> int:
     entry = _entry_for(config, "desktop")
     if entry is None:
@@ -1928,38 +1995,22 @@ def _package_desktop(config: dict[str, Any], platform: str) -> int:
         light = shutil.which("light")
         if candle is None or light is None:
             raise SetupError("WiX toolset (candle/light) is required to build the Windows MSI package")
+        env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+        smoke = subprocess.run(
+            [str(bundle / f"{app_name}.exe"), "--smoke"],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        if smoke.returncode != 0:
+            print("[gates] package desktop: FAIL -- bundled app smoke failed", file=sys.stderr)
+            print(smoke.stdout + smoke.stderr, file=sys.stderr)
+            return 1
         wxs = build_dir / "installer.wxs"
-        files_xml = []
-        for path in sorted(bundle.rglob("*")):
-            if not path.is_file():
-                continue
-            rel = path.relative_to(bundle).as_posix()
-            file_id = re.sub(r"[^A-Za-z0-9_.]+", "_", rel)
-            files_xml.append(
-                f'<Component Id="{html.escape(file_id)}" Guid="*" DiskId="1">'
-                f'<File Id="{html.escape(file_id)}File" Source="{html.escape(str(path))}" KeyPath="yes" />'
-                "</Component>"
-            )
         wxs.write_text(
-            '<?xml version="1.0" encoding="UTF-8"?>\n'
-            '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">\n'
-            f'  <Product Id="*" Name="{html.escape(app_name)}" Language="1033" '
-            f'Version="{config["project"]["version"]}" Manufacturer="Project maintainers" '
-            'UpgradeCode="00000000-0000-0000-0000-000000000000">\n'
-            '    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />\n'
-            '    <MediaTemplate EmbedCab="yes" />\n'
-            '    <Directory Id="TARGETDIR" Name="SourceDir">\n'
-            f'      <Directory Id="INSTALLDIR" Name="{html.escape(app_name)}">\n'
-            '        <Component Id="MainExecutable" Guid="*" DiskId="1">\n'
-            f'          <File Id="MainExe" Source="{html.escape(str(bundle / (app_name + ".exe")))}" KeyPath="yes" />\n'
-            "        </Component>\n"
-            "      </Directory>\n"
-            "    </Directory>\n"
-            '    <Feature Id="MainFeature" Title="Main" Level="1">\n'
-            '      <ComponentRef Id="MainExecutable" />\n'
-            "    </Feature>\n"
-            "  </Product>\n"
-            "</Wix>\n",
+            _windows_wxs_document(bundle, app_name, str(config["project"]["version"])),
             encoding="utf-8",
         )
         wixobj = build_dir / "installer.wixobj"
@@ -2262,7 +2313,11 @@ def _selftest_layout() -> int:
         (prefix_root / "src/pyseed_demo/__init__.py").write_text("# pyseed_demo\n", encoding="utf-8")
         (prefix_root / "src/pyseed_demo/py.typed").write_text("", encoding="utf-8")
         (prefix_root / "pyproject.toml").write_text(
-            'name = "pyseed-demo"\ntemplate_repository = "owner/pyseed"\n', encoding="utf-8"
+            'name = "pyseed-demo"\ntemplate_repository = "owner/pyseed"\n'
+            "[project.scripts]\n"
+            'pyseed-demo-desktop = "pyseed_demo.gui.desktop:main"\n'
+            'pyseed-demo-web = "pyseed_demo.gui.web:main"\n',
+            encoding="utf-8",
         )
         (prefix_root / "README.md").write_text("# pyseed-demo\n\npip install pyseed-demo\n", encoding="utf-8")
         prefix_files = {

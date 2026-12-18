@@ -94,7 +94,7 @@ def test_rename_demo_pkg_preserves_template_surface_and_license(tmp_path: Path) 
     assert project["name"] == "demo-pkg"
     assert seed["import_name"] == "demo_pkg"
     assert seed["is_template"] is False
-    assert seed["scaffold"] == "0.2.3"
+    assert seed["scaffold"] == "0.2.4"
     assert seed["template_repository"].endswith("/pyseed")
     assert "scripts" not in project
     assert all("demo-pkg" in url for key, url in project["urls"].items() if key != "Changelog")

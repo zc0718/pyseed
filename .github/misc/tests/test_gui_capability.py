@@ -11,6 +11,29 @@ MISC = Path(__file__).resolve().parents[1]
 ROOT = MISC.parents[1]
 
 
+def test_windows_wxs_document_installs_full_bundle(tmp_path: Path) -> None:
+    sys.path.insert(0, str(MISC))
+    import gates
+
+    bundle = tmp_path / "demo"
+    (bundle / "_internal" / "libs").mkdir(parents=True)
+    (bundle / "demo.exe").write_text("exe", encoding="utf-8")
+    (bundle / "_internal" / "base.dll").write_text("dll", encoding="utf-8")
+    (bundle / "_internal" / "libs" / "data.bin").write_text("data", encoding="utf-8")
+
+    document = gates._windows_wxs_document(bundle, "demo", "1.2.3")
+
+    assert '<Directory Id="ProgramFiles64Folder">' in document
+    assert 'Name="_internal"' in document
+    assert 'Name="libs"' in document
+    assert str(bundle / "demo.exe") in document
+    assert str(bundle / "_internal" / "base.dll") in document
+    assert str(bundle / "_internal" / "libs" / "data.bin") in document
+    assert document.count('<Component Id="Comp') == 2
+    assert document.count('<ComponentRef Id="Comp') == 2
+    assert '<ComponentRef Id="MainExecutable" />' in document
+
+
 def test_template_gui_skeletons_can_be_enabled(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     shutil.copytree(
