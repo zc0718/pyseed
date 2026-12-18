@@ -202,11 +202,11 @@ def _rewrite_pyproject(
     match = re.search(r"https://github\.com/([^/\s\"']+)/([^/\s\"']+)", original)
     if match:
         old_owner, old_repo = match.group(1), match.group(2)
-    if new_full_name:
-        owner, _, repo = new_full_name.partition("/")
-        if repo:
-            old_owner, old_repo = owner, repo
-    new_repo_slug = new_full_name or f"{old_owner}/{old_repo if old_repo != old_dist else new_dist}"
+    new_owner, _, new_repo = new_full_name.partition("/")
+    if not new_repo:
+        new_owner = old_owner
+        new_repo = old_repo if old_repo != old_dist else new_dist
+    new_repo_slug = f"{new_owner}/{new_repo}"
     new_url = new_html_url or f"https://github.com/{new_repo_slug}"
     old_url = f"https://github.com/{old_owner}/{old_repo}"
 
@@ -280,7 +280,7 @@ def _rewrite_pyproject(
         line = line.replace(f"src/{old_import}", f"src/{new_import}")
         if section in {"tool.pyseed.interop.targets", "tool.pyseed.foreign.extensions"}:
             line = re.sub(rf'"({re.escape(old_import)})(?=[._-])', rf'"{new_import}', line)
-        line = line.replace(old_url, new_url)
+        line = re.sub(rf"{re.escape(old_url)}(?![A-Za-z0-9_-])", new_url, line)
         out.append(line)
 
     text = "".join(out)
@@ -290,7 +290,7 @@ def _rewrite_pyproject(
         if re.match(r"^\s*template_repository\s*=", line):
             text_lines.append(line)
         else:
-            text_lines.append(line.replace(old_url, new_url))
+            text_lines.append(re.sub(rf"{re.escape(old_url)}(?![A-Za-z0-9_-])", new_url, line))
     path.write_text("".join(text_lines), encoding="utf-8")
 
 
@@ -338,9 +338,12 @@ def _project_owned_files(root: Path) -> list[Path]:
 
 def _rewrite_project_file(path: Path, old_import: str, old_dist: str, new_import: str, new_dist: str) -> None:
     text = path.read_text(encoding="utf-8")
+    # Run module-token rewrites first: the new identity may start with the old
+    # identity (for example pyseed -> pyseed-demo), so later literal replaces
+    # must not be allowed to match inside an already-rewritten token.
+    text = _replace_module_tokens(text, old_import, new_import)
     text = text.replace(f"/{old_dist}.svg", f"/{new_dist}.svg")
     text = text.replace(f"/{old_dist}/", f"/{new_dist}/")
-    text = _replace_module_tokens(text, old_import, new_import)
 
     def bare(token: str, replacement: str, source: str) -> str:
         # Keep config namespace tokens such as `[tool.pyseed]` / `tool.pyseed.*` intact.
@@ -432,12 +435,26 @@ def _validate_after_rename(root: Path) -> list[str]:
         return [str(exc)]
     if config["is_template"]:
         problems.append("tool.pyseed.is_template is still true after initialization")
+    new_dist = str(config["project"]["name"])
+    new_import = str(config["import_name"])
     for rel in ("README.md", "pyproject.toml"):
         lines = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
         for lineno, line in enumerate(lines, start=1):
             if rel == "pyproject.toml" and re.match(r"^\s*template_repository\s*=", line):
                 continue
-            if re.search(r"(?<!\.)\bpyseed\b", line, re.IGNORECASE):
+            scrubbed = re.sub(
+                rf"(?<![A-Za-z0-9_-]){re.escape(new_dist)}(?![A-Za-z0-9_-])",
+                "",
+                line,
+                flags=re.IGNORECASE,
+            )
+            scrubbed = re.sub(
+                rf"(?<![A-Za-z0-9_-]){re.escape(new_import)}(?![A-Za-z0-9_-])",
+                "",
+                scrubbed,
+                flags=re.IGNORECASE,
+            )
+            if re.search(r"(?<!\.)\bpyseed\b", scrubbed, re.IGNORECASE):
                 problems.append(f"{rel}:{lineno} still references the template identity")
     old_pkg = root / "src" / "pyseed"
     if old_pkg.exists():

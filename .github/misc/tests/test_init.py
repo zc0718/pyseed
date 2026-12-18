@@ -265,6 +265,48 @@ def test_event_payload_detection_and_invalid_name_notice(tmp_path: Path) -> None
     assert (bad_repo / "src/pyseed").is_dir()
 
 
+def test_prefix_sharing_repository_name_rewrites_cleanly(tmp_path: Path) -> None:
+    repo = _copy_template(tmp_path / "repo")
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "created": True,
+                "before": "0" * 40,
+                "repository": {
+                    "name": "pyseed-demo",
+                    "full_name": "owner/pyseed-demo",
+                    "owner": {"login": "owner"},
+                    "html_url": "https://github.com/owner/pyseed-demo",
+                    "default_branch": "main",
+                },
+                "head_commit": {"message": "Initial commit"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run_init(
+        repo,
+        "--from-event",
+        "--event-path",
+        str(event),
+        "--name",
+        "pyseed-demo",
+        "--import-name",
+        "pyseed_demo",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    readme = (repo / "README.md").read_text(encoding="utf-8")
+    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert readme.startswith("# pyseed-demo\n")
+    assert "pyseed-demo-demo" not in readme
+    assert "src/pyseed_demo_demo" not in readme
+    assert pyproject["project"]["urls"]["Homepage"] == "https://github.com/owner/pyseed-demo"
+    assert pyproject["project"]["urls"]["Issues"] == "https://github.com/owner/pyseed-demo/issues"
+    assert pyproject["project"]["scripts"] == {"pyseed-demo": "pyseed_demo.cli:main"}
+    assert "pyseed-demo-demo" not in (repo / "pyproject.toml").read_text(encoding="utf-8")
+
+
 def test_upstream_template_repository_is_noop(tmp_path: Path) -> None:
     repo = _copy_template(tmp_path / "repo")
     event = tmp_path / "upstream.json"
