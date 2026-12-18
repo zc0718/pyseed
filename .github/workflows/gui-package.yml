@@ -100,6 +100,7 @@ jobs:
             Write-Output "$($wix.FullName)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           }
       - name: Build and smoke desktop package
+        shell: bash
         env:
           DESKTOP_PLATFORM: ${{ matrix.platform }}
         run: python .github/misc/gates.py package desktop --platform "$DESKTOP_PLATFORM"
