@@ -40,7 +40,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           NODE_PATH: ${{ github.workspace }}/.github/misc/node_modules
         run: |
-          .github/misc/node_modules/.bin/semantic-release --config .github/misc/.releaserc.json
+          .github/misc/node_modules/.bin/semantic-release \
+            -r "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --extends "${GITHUB_WORKSPACE}/.github/misc/.releaserc.json"
       - name: Verify release commit and tag contract
         run: python .github/misc/release_check.py --verify-head
 

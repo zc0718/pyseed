@@ -474,7 +474,9 @@ def run(
         print(f"[init] error: {exc}", file=sys.stderr)
         return 2
 
-    event = read_event(event_path)
+    # Explicit local runs (--name/--import-name) must ignore an ambient CI event payload;
+    # only --from-event (workflow bootstrap/dispatch) reads $GITHUB_EVENT_PATH.
+    event = read_event(event_path) if from_event else {}
     summary = event_summary(event)
     if event:
         print("[init] event " + " ".join(f"{key}={value!r}" for key, value in summary.items()))
