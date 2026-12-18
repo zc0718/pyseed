@@ -29,6 +29,7 @@ def test_windows_wxs_document_installs_full_bundle(tmp_path: Path) -> None:
     assert str(bundle / "demo.exe") in document
     assert str(bundle / "_internal" / "base.dll") in document
     assert str(bundle / "_internal" / "libs" / "data.bin") in document
+    assert 'UpgradeCode="00000000-0000-0000-0000-000000000000"' not in document
     assert document.count('<Component Id="Comp') == 2
     assert document.count('<ComponentRef Id="Comp') == 2
     assert '<ComponentRef Id="MainExecutable" />' in document

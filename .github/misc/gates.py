@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import uuid
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -1865,6 +1866,7 @@ def _windows_wxs_document(bundle: Path, app_name: str, version: str) -> str:
                 lines.append(f"{indent}</Directory>")
         return lines
 
+    upgrade_code = str(uuid.uuid5(uuid.NAMESPACE_URL, f"pyseed-gui:{app_name}")).upper()
     install_lines = [
         f'        <Directory Id="INSTALLDIR" Name="{html.escape(app_name, quote=True)}">',
         '          <Component Id="MainExecutable" Guid="*" DiskId="1">',
@@ -1878,7 +1880,7 @@ def _windows_wxs_document(bundle: Path, app_name: str, version: str) -> str:
         '<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">\n'
         f'  <Product Id="*" Name="{html.escape(app_name, quote=True)}" Language="1033" '
         f'Version="{html.escape(version, quote=True)}" Manufacturer="Project maintainers" '
-        'UpgradeCode="00000000-0000-0000-0000-000000000000">\n'
+        f'UpgradeCode="{upgrade_code}">\n'
         '    <Package InstallerVersion="500" Compressed="yes" InstallScope="perMachine" />\n'
         '    <MediaTemplate EmbedCab="yes" />\n'
         '    <Directory Id="TARGETDIR" Name="SourceDir">\n'
