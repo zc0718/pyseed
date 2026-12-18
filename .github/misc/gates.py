@@ -505,6 +505,16 @@ def _layout_problems(root: Path, config: dict[str, Any], files: set[str] | None 
                 text = "\n".join(
                     line for line in text.splitlines() if not re.match(r"^\s*template_repository\s*=", line)
                 )
+            # The downstream project name may share the template prefix (for example
+            # pyseed-demo); remove its exact identity tokens before looking for leaks.
+            for token in (str(config.get("import_name", "")), str(config.get("project", {}).get("name", ""))):
+                if token:
+                    text = re.sub(
+                        rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])",
+                        "",
+                        text,
+                        flags=re.IGNORECASE,
+                    )
             if (
                 re.search(r"(?<!\.)\bpyseed\b", text, re.IGNORECASE)
                 or rel.startswith("src/pyseed/")
@@ -1566,7 +1576,35 @@ def _selftest_layout() -> int:
         if not any("imports private module" in item for item in problems):
             print(f"[selftest:layout] FAIL private import not detected: {problems}", file=sys.stderr)
             return 1
-        print("[selftest:layout] OK (root/deviation/private-import fixtures behave)")
+        prefix_root = root / "prefix"
+        (prefix_root / "src/pyseed_demo").mkdir(parents=True)
+        (prefix_root / "src/pyseed_demo/__init__.py").write_text("# pyseed_demo\n", encoding="utf-8")
+        (prefix_root / "src/pyseed_demo/py.typed").write_text("", encoding="utf-8")
+        (prefix_root / "pyproject.toml").write_text(
+            'name = "pyseed-demo"\ntemplate_repository = "owner/pyseed"\n', encoding="utf-8"
+        )
+        (prefix_root / "README.md").write_text("# pyseed-demo\n\npip install pyseed-demo\n", encoding="utf-8")
+        prefix_files = {
+            "pyproject.toml",
+            "README.md",
+            "src/pyseed_demo/__init__.py",
+            "src/pyseed_demo/py.typed",
+        }
+        prefix_config = {
+            "import_name": "pyseed_demo",
+            "is_template": False,
+            "project": {"name": "pyseed-demo"},
+        }
+        problems = _layout_problems(prefix_root, prefix_config, files=prefix_files)
+        if problems:
+            print(f"[selftest:layout] FAIL prefix-sharing identity: {problems}", file=sys.stderr)
+            return 1
+        (prefix_root / "README.md").write_text("# pyseed-demo\n\nlegacy pyseed note\n", encoding="utf-8")
+        problems = _layout_problems(prefix_root, prefix_config, files=prefix_files)
+        if not any("still references template identity" in item for item in problems):
+            print(f"[selftest:layout] FAIL prefix-sharing leak not detected: {problems}", file=sys.stderr)
+            return 1
+        print("[selftest:layout] OK (root/deviation/private-import/prefix-sharing fixtures behave)")
         return 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
