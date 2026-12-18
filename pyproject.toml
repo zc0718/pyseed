@@ -1,0 +1,151 @@
+#:schema .github/misc/pyproject.schema.json
+
+[build-system]
+requires = [
+  "setuptools>=68",
+  "wheel",
+  "tomli>=2.0; python_version < '3.11'",
+]
+build-backend = "build_backend"
+backend-path = [".github/misc"]
+
+[project]
+name = "pyseed"
+version = "0.1.0"
+description = "A PyPI-ready Python project scaffold with fcpp-style engineering governance."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Chen Zhang", email = "chen2.zhang@szhittech.com" }]
+keywords = ["template", "scaffold", "boilerplate", "python"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/zc0718/pyseed"
+Repository = "https://github.com/zc0718/pyseed"
+Issues = "https://github.com/zc0718/pyseed/issues"
+Changelog = "https://github.com/zc0718/pyseed/blob/main/CHANGELOG.md"
+
+[project.scripts]
+pyseed = "pyseed.cli:main"
+
+[project.optional-dependencies]
+dev = [
+  "actionlint-py==1.7.12.25",
+  "build>=1.2",
+  "mypy>=1.14",
+  "pip-audit==2.10.1",
+  "pre-commit>=4.0",
+  "pyyaml>=6.0",
+  "pytest>=8.3",
+  "pytest-cov>=6.0",
+  "ruff>=0.9",
+  "tomli>=2.0; python_version < '3.11'",
+  "twine>=6.0",
+  "zizmor==1.33.1",
+]
+test = [
+  "pytest>=8.3",
+  "pytest-cov>=6.0",
+  "tomli>=2.0; python_version < '3.11'",
+]
+docs = [
+  "sphinx>=7.0",
+  "sphinx-intl>=2.0",
+  "sphinx-rtd-theme>=2.0",
+]
+
+[tool.pytest.ini_options]
+addopts = ["-ra", "--strict-config", "--strict-markers"]
+testpaths = ["tests", ".github/misc/tests"]
+
+[tool.coverage.run]
+source = ["pyseed"]
+branch = true
+omit = ["*/__main__.py", "*/gui/*"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
+".github/misc/tests/**/*.py" = ["S101"]
+".github/misc/*.py" = ["S603", "S607"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.10"
+strict = true
+mypy_path = "src"
+packages = ["pyseed"]
+
+[[tool.mypy.overrides]]
+module = [
+  "*.gui.desktop.*",
+  "*.gui.web.*",
+  "pyqtgraph",
+  "pyqtgraph.*",
+  "PySide6",
+  "PySide6.*",
+  "streamlit",
+  "streamlit.*",
+]
+ignore_missing_imports = true
+warn_unused_ignores = false
+
+[tool.pyseed]
+schema = 1
+is_template = true
+import_name = "pyseed"
+scaffold = "0.1.0"
+template_repository = "zc0718/pyseed"
+
+[tool.pyseed.coverage]
+all = 90.0
+
+[tool.pyseed.cython]
+scope = []
+
+[tool.pyseed.foreign]
+extensions = []
+
+[tool.pyseed.interop]
+targets = []
+
+[tool.pyseed.gui]
+desktop = false
+web = false
+
+[tool.pyseed.release]
+platforms = ["linux", "windows", "macos"]
+
+[tool.pyseed.workflow_triggers]
+build = true
+tests = true
+docs = true
+security_scan = true
+release = true

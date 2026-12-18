@@ -1,0 +1,25 @@
+# Metadata and configuration contract
+
+`pyproject.toml` is the single source of truth and the only consumer-facing configuration
+entry. PEP 621 tables (`[project]`, `[build-system]`, tool sections) plus `[tool.pyseed]`
+(`schema = 1`) hold every switch. `.github/misc/meta.py` is the sole reader/validator;
+build tooling, gates, CI and skills read values through it instead of duplicating them.
+Its `--print`/`config` output is normalized JSON; invalid or missing values exit 2.
+
+Important invariants:
+
+- `[project].version` is static and updated only by semantic-release. `__version__` is
+  derived with `importlib.metadata`; there is no second version literal.
+- `[tool.pyseed].is_template` is `true` only in the upstream template repository.
+- `[tool.pyseed].import_name` (or normalized `[project].name`) determines `src/<pkg>/`.
+- Capability switches: `coverage.all`, `cython.scope`, `foreign.extensions`,
+  `interop.backend`/`targets`, `gui.desktop`/`web`, `release.platforms`, and
+  `workflow_triggers.*`. Full field semantics and dependency rules live in
+  `.github/misc/CONTRACTS.md`; the editor schema is `.github/misc/pyproject.schema.json`.
+- `tool.pyseed.coverage.all` is judged from raw hit/found counts and is a ratchet: raise
+  it with tests, lower it only with a recorded reason.
+- Do not add a second configuration file (no `metadata.json`, no extra YAML switches).
+  Internal maintenance data under `.github/project/` is not consumer configuration.
+
+When adding or changing a switch: update `meta.py` validation, `CONTRACTS.md`,
+`pyproject.schema.json`, tests in `.github/misc/tests/`, and the relevant skill facts.

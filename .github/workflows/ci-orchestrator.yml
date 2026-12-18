@@ -1,0 +1,231 @@
+name: CI orchestrator
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      simulate_messages:
+        description: Newline-separated commit messages to simulate trigger emoji
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-orchestrator-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  decisions:
+    uses: ./.github/workflows/metadata-controller.yml
+    with:
+      simulate_messages: ${{ github.event.inputs.simulate_messages || '' }}
+
+  scaffold-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Scaffold, layout and identity gates
+        run: |
+          python .github/misc/gates.py scaffold
+          python .github/misc/gates.py layout
+          python .github/misc/gates.py neutral
+
+  schema-config-check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Metadata, config, contract and policy gates
+        run: |
+          python .github/misc/gates.py metadata
+          python .github/misc/gates.py config
+          python .github/misc/gates.py layout
+          python .github/misc/gates.py neutral
+          python .github/misc/gates.py ci-policy
+          python .github/misc/gates.py docs-contract
+          python .github/misc/gates.py api
+          python .github/misc/gates.py selfcheck --selftest
+
+  skills-contract:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Validate canonical skills and generated views
+        run: |
+          python .github/skills/_shared/skillkit/cli.py validate --strict
+          if [ "$(python .github/misc/meta.py is-template)" = "false" ]; then
+            python .github/skills/_shared/skillkit/cli.py sync --check --require
+          else
+            python .github/skills/_shared/skillkit/cli.py sync --check
+          fi
+
+  commit-lint:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: .github/misc/package-lock.json
+      - name: Install release tooling
+        run: npm ci --prefix .github/misc --no-audit --no-fund
+      - name: Lint PR title and commits
+        env:
+          SIMULATE_MESSAGES: ${{ github.event.inputs.simulate_messages || '' }}
+        run: |
+          mapfile -d '' -t messages < <(python .github/misc/ci_messages.py --null)
+          if [ "${#messages[@]}" -eq 0 ]; then
+            echo "::notice::no commit messages to lint"
+            exit 0
+          fi
+          status=0
+          for message in "${messages[@]}"; do
+            printf '%s\n' "$message" | .github/misc/node_modules/.bin/commitlint --config .github/misc/commitlint.config.js || status=1
+          done
+          exit "$status"
+
+  project-gates:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Run project-owned private gates when present
+        run: |
+          if [ -x .github/project/ci.sh ]; then
+            bash .github/project/ci.sh
+          else
+            echo "::notice::no project-owned gates in this repository"
+          fi
+
+  build:
+    needs: decisions
+    if: needs.decisions.outputs.build == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-build-test.yml
+
+  tests:
+    needs: decisions
+    if: needs.decisions.outputs.tests == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-tests.yml
+
+  docs:
+    needs: decisions
+    if: needs.decisions.outputs.docs == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docs-build.yml
+
+  security:
+    needs: decisions
+    if: needs.decisions.outputs.security_scan == 'true'
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/security-linters.yml
+
+  release:
+    needs:
+      - decisions
+      - scaffold-check
+      - schema-config-check
+      - skills-contract
+      - commit-lint
+      - project-gates
+      - build
+      - tests
+      - security
+    if: >-
+      always() &&
+      needs.decisions.outputs.release == 'true' &&
+      needs.scaffold-check.result == 'success' &&
+      needs.schema-config-check.result == 'success' &&
+      needs.skills-contract.result == 'success' &&
+      needs.commit-lint.result == 'success' &&
+      needs.project-gates.result == 'success' &&
+      needs.build.result == 'success' &&
+      needs.tests.result == 'success' &&
+      needs.security.result == 'success'
+    permissions:
+      contents: write
+      id-token: write
+    uses: ./.github/workflows/semver-release.yml
+
+  dashboard:
+    needs:
+      - decisions
+      - scaffold-check
+      - schema-config-check
+      - skills-contract
+      - commit-lint
+      - project-gates
+      - build
+      - tests
+      - docs
+      - security
+      - release
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          name: ci-decisions
+          path: build/reports
+      - name: Render unified decision dashboard
+        env:
+          RESULTS: >-
+            decisions=${{ needs.decisions.result }},
+            scaffold-check=${{ needs.scaffold-check.result }},
+            schema-config-check=${{ needs.schema-config-check.result }},
+            skills-contract=${{ needs.skills-contract.result }},
+            commit-lint=${{ needs.commit-lint.result }},
+            project-gates=${{ needs.project-gates.result }},
+            build=${{ needs.build.result }},
+            tests=${{ needs.tests.result }},
+            docs=${{ needs.docs.result }},
+            security=${{ needs.security.result }},
+            release=${{ needs.release.result }}
+        run: python .github/misc/dashboard.py --decisions build/reports/decisions.json --results "$RESULTS"
