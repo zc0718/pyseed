@@ -430,6 +430,43 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _layout_identity_tokens(root: Path, config: dict[str, Any]) -> set[str]:
+    tokens = {
+        str(config.get("import_name", "")),
+        str(config.get("project", {}).get("name", "")),
+    }
+    path = Path(root) / "pyproject.toml"
+    if not path.is_file():
+        return {token for token in tokens if token}
+    section = ""
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        header = re.match(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$", line)
+        if header:
+            section = header.group(1).strip()
+            continue
+        if section != "project.urls":
+            continue
+        for url in re.findall(r'"(https?://[^"]+)"', line):
+            base = url.rstrip("/")
+            tokens.add(base)
+            match = re.match(r"https?://github\.com/([^/]+)/([^/?#]+)", base)
+            if match:
+                tokens.add(match.group(1))
+                tokens.add(match.group(2))
+    return {token for token in tokens if token}
+
+
+def _scrub_layout_identity(text: str, tokens: set[str]) -> str:
+    for token in sorted(tokens, key=len, reverse=True):
+        text = re.sub(
+            rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+    return text
+
+
 def _layout_problems(root: Path, config: dict[str, Any], files: set[str] | None = None) -> list[str]:
     problems: list[str] = []
     files = _repo_files(root) if files is None else files
@@ -489,6 +526,7 @@ def _layout_problems(root: Path, config: dict[str, Any], files: set[str] | None 
                     )
 
     if not config.get("is_template", False):
+        identity_tokens = _layout_identity_tokens(root, config)
         for rel in sorted(files):
             if not (rel == "pyproject.toml" or rel == "README.md" or rel.startswith(("src/", "tests/", "docs/"))):
                 continue
@@ -505,16 +543,10 @@ def _layout_problems(root: Path, config: dict[str, Any], files: set[str] | None 
                 text = "\n".join(
                     line for line in text.splitlines() if not re.match(r"^\s*template_repository\s*=", line)
                 )
-            # The downstream project name may share the template prefix (for example
-            # pyseed-demo); remove its exact identity tokens before looking for leaks.
-            for token in (str(config.get("import_name", "")), str(config.get("project", {}).get("name", ""))):
-                if token:
-                    text = re.sub(
-                        rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])",
-                        "",
-                        text,
-                        flags=re.IGNORECASE,
-                    )
+            # The downstream project name or repository slug may share the template
+            # prefix (for example pyseed-demo); remove current identity tokens before
+            # looking for leaks.
+            text = _scrub_layout_identity(text, identity_tokens)
             if (
                 re.search(r"(?<!\.)\bpyseed\b", text, re.IGNORECASE)
                 or rel.startswith("src/pyseed/")

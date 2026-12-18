@@ -427,6 +427,43 @@ def apply_rename(
     return changed
 
 
+def _project_identity_tokens(root: Path, config: dict[str, Any]) -> set[str]:
+    tokens = {
+        str(config.get("import_name", "")),
+        str(config.get("project", {}).get("name", "")),
+    }
+    path = root / "pyproject.toml"
+    if not path.is_file():
+        return {token for token in tokens if token}
+    section = ""
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        header = re.match(r"^\s*\[([^\]]+)\]\s*(?:#.*)?$", line)
+        if header:
+            section = header.group(1).strip()
+            continue
+        if section != "project.urls":
+            continue
+        for url in re.findall(r'"(https?://[^"]+)"', line):
+            base = url.rstrip("/")
+            tokens.add(base)
+            match = re.match(r"https?://github\.com/([^/]+)/([^/?#]+)", base)
+            if match:
+                tokens.add(match.group(1))
+                tokens.add(match.group(2))
+    return {token for token in tokens if token}
+
+
+def _scrub_identity(text: str, tokens: set[str]) -> str:
+    for token in sorted(tokens, key=len, reverse=True):
+        text = re.sub(
+            rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+    return text
+
+
 def _validate_after_rename(root: Path) -> list[str]:
     problems: list[str] = []
     try:
@@ -435,25 +472,13 @@ def _validate_after_rename(root: Path) -> list[str]:
         return [str(exc)]
     if config["is_template"]:
         problems.append("tool.pyseed.is_template is still true after initialization")
-    new_dist = str(config["project"]["name"])
-    new_import = str(config["import_name"])
+    tokens = _project_identity_tokens(root, config)
     for rel in ("README.md", "pyproject.toml"):
         lines = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
         for lineno, line in enumerate(lines, start=1):
             if rel == "pyproject.toml" and re.match(r"^\s*template_repository\s*=", line):
                 continue
-            scrubbed = re.sub(
-                rf"(?<![A-Za-z0-9_-]){re.escape(new_dist)}(?![A-Za-z0-9_-])",
-                "",
-                line,
-                flags=re.IGNORECASE,
-            )
-            scrubbed = re.sub(
-                rf"(?<![A-Za-z0-9_-]){re.escape(new_import)}(?![A-Za-z0-9_-])",
-                "",
-                scrubbed,
-                flags=re.IGNORECASE,
-            )
+            scrubbed = _scrub_identity(line, tokens)
             if re.search(r"(?<!\.)\bpyseed\b", scrubbed, re.IGNORECASE):
                 problems.append(f"{rel}:{lineno} still references the template identity")
     old_pkg = root / "src" / "pyseed"

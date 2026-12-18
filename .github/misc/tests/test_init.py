@@ -307,6 +307,51 @@ def test_prefix_sharing_repository_name_rewrites_cleanly(tmp_path: Path) -> None
     assert "pyseed-demo-demo" not in (repo / "pyproject.toml").read_text(encoding="utf-8")
 
 
+def test_explicit_override_in_repo_named_with_template_prefix(tmp_path: Path) -> None:
+    repo = _copy_template(tmp_path / "repo")
+    event = tmp_path / "event.json"
+    event.write_text(
+        json.dumps(
+            {
+                "created": True,
+                "before": "0" * 40,
+                "repository": {
+                    "name": "123bad-pyseed-tpl",
+                    "full_name": "owner/123bad-pyseed-tpl",
+                    "owner": {"login": "owner"},
+                    "html_url": "https://github.com/owner/123bad-pyseed-tpl",
+                    "default_branch": "main",
+                },
+                "head_commit": {"message": "Initial commit"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = _run_init(
+        repo,
+        "--from-event",
+        "--event-path",
+        str(event),
+        "--name",
+        "override-demo",
+        "--import-name",
+        "override_demo",
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    pyproject = tomllib.loads((repo / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["urls"]["Homepage"] == "https://github.com/owner/123bad-pyseed-tpl"
+    layout = subprocess.run(
+        [sys.executable, str(repo / ".github/misc/gates.py"), "layout"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    assert layout.returncode == 0, layout.stdout + layout.stderr
+
+
 def test_upstream_template_repository_is_noop(tmp_path: Path) -> None:
     repo = _copy_template(tmp_path / "repo")
     event = tmp_path / "upstream.json"
