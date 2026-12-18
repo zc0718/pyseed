@@ -1808,8 +1808,6 @@ def _pyinstaller_bundle(config: dict[str, Any], source: Path, app_name: str) -> 
         str(ROOT / "src"),
         "--collect-all",
         "PySide6",
-        "--collect-all",
-        "pyqtgraph",
         "--distpath",
         str(dist_dir),
         "--workpath",

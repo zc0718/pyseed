@@ -100,7 +100,9 @@ jobs:
             Write-Output "$($wix.FullName)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           }
       - name: Build and smoke desktop package
-        run: python .github/misc/gates.py package desktop --platform ${{ matrix.platform }}
+        env:
+          DESKTOP_PLATFORM: ${{ matrix.platform }}
+        run: python .github/misc/gates.py package desktop --platform "$DESKTOP_PLATFORM"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: success()
         with:
