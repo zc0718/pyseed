@@ -34,13 +34,19 @@ def test_template_gui_skeletons_can_be_enabled(tmp_path: Path) -> None:
             "node_modules",
         ),
     )
+    sys.path.insert(0, str(repo / ".github/misc"))
+    import meta
+
+    config = meta.load_config(repo)
+    dist_name = str(config["project"]["name"])
+    import_name = str(config["import_name"])
     pyproject = repo / "pyproject.toml"
     text = pyproject.read_text(encoding="utf-8")
     text = text.replace(
         "[project.optional-dependencies]\n",
         "[project.scripts]\n"
-        'pyseed-desktop = "pyseed.gui.desktop.app:main"\n'
-        'pyseed-web = "pyseed.gui.web.app:main"\n\n'
+        f'{dist_name}-desktop = "{import_name}.gui.desktop.app:main"\n'
+        f'{dist_name}-web = "{import_name}.gui.web.app:main"\n\n'
         "[project.optional-dependencies]\n"
         'desktop = ["PySide6", "pyqtgraph"]\n'
         'web = ["streamlit"]\n',
