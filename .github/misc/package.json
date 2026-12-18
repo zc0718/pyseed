@@ -8,8 +8,8 @@
   },
   "scripts": {
     "commitlint": "commitlint --config commitlint.config.js",
-    "release": "semantic-release --config .releaserc.json",
-    "release:dry": "semantic-release --dry-run --no-ci --config .releaserc.json"
+    "release": "node release_cli.mjs",
+    "release:dry": "node release_cli.mjs --dry-run --no-ci"
   },
   "dependencies": {
     "@commitlint/cli": "21.3.0",
