@@ -33,7 +33,7 @@ jobs:
       - name: Check and smoke the wheel in a clean venv
         shell: bash
         run: |
-          WHEEL="$(ls dist/*.whl | head -n 1)"
+          WHEEL="$(find dist -maxdepth 1 -name '*.whl' -print -quit)"
           python -m twine check --strict "$WHEEL"
           python .github/misc/gates.py metadata
           python .github/misc/gates.py config
