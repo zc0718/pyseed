@@ -25,7 +25,7 @@ jobs:
     with:
       simulate_messages: ${{ github.event.inputs.simulate_messages || '' }}
 
-  scaffold-check:
+  scaffold_check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -43,7 +43,7 @@ jobs:
           python .github/misc/gates.py layout
           python .github/misc/gates.py neutral
 
-  schema-config-check:
+  schema_config_check:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -65,7 +65,7 @@ jobs:
           python .github/misc/gates.py api
           python .github/misc/gates.py selfcheck --selftest
 
-  skills-contract:
+  skills_contract:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -85,7 +85,7 @@ jobs:
             python .github/skills/_shared/skillkit/cli.py sync --check
           fi
 
-  commit-lint:
+  commit_lint:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -116,7 +116,7 @@ jobs:
           done
           exit "$status"
 
-  project-gates:
+  project_gates:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -164,22 +164,22 @@ jobs:
   release:
     needs:
       - decisions
-      - scaffold-check
-      - schema-config-check
-      - skills-contract
-      - commit-lint
-      - project-gates
+      - scaffold_check
+      - schema_config_check
+      - skills_contract
+      - commit_lint
+      - project_gates
       - build
       - tests
       - security
     if: >-
       always() &&
       needs.decisions.outputs.release == 'true' &&
-      needs.scaffold-check.result == 'success' &&
-      needs.schema-config-check.result == 'success' &&
-      needs.skills-contract.result == 'success' &&
-      needs.commit-lint.result == 'success' &&
-      needs.project-gates.result == 'success' &&
+      needs.scaffold_check.result == 'success' &&
+      needs.schema_config_check.result == 'success' &&
+      needs.skills_contract.result == 'success' &&
+      needs.commit_lint.result == 'success' &&
+      needs.project_gates.result == 'success' &&
       needs.build.result == 'success' &&
       needs.tests.result == 'success' &&
       needs.security.result == 'success'
@@ -191,11 +191,11 @@ jobs:
   dashboard:
     needs:
       - decisions
-      - scaffold-check
-      - schema-config-check
-      - skills-contract
-      - commit-lint
-      - project-gates
+      - scaffold_check
+      - schema_config_check
+      - skills_contract
+      - commit_lint
+      - project_gates
       - build
       - tests
       - docs
@@ -218,11 +218,11 @@ jobs:
         env:
           RESULTS: >-
             decisions=${{ needs.decisions.result }},
-            scaffold-check=${{ needs.scaffold-check.result }},
-            schema-config-check=${{ needs.schema-config-check.result }},
-            skills-contract=${{ needs.skills-contract.result }},
-            commit-lint=${{ needs.commit-lint.result }},
-            project-gates=${{ needs.project-gates.result }},
+            scaffold_check=${{ needs.scaffold_check.result }},
+            schema_config_check=${{ needs.schema_config_check.result }},
+            skills_contract=${{ needs.skills_contract.result }},
+            commit_lint=${{ needs.commit_lint.result }},
+            project_gates=${{ needs.project_gates.result }},
             build=${{ needs.build.result }},
             tests=${{ needs.tests.result }},
             docs=${{ needs.docs.result }},

@@ -33,11 +33,11 @@
       "parameters": {
         "strict_required_status_checks_policy": true,
         "required_status_checks": [
-          { "context": "scaffold-check" },
-          { "context": "schema-config-check" },
-          { "context": "skills-contract" },
-          { "context": "commit-lint" },
-          { "context": "project-gates" }
+          { "context": "scaffold_check" },
+          { "context": "schema_config_check" },
+          { "context": "skills_contract" },
+          { "context": "commit_lint" },
+          { "context": "project_gates" }
         ]
       }
     }
